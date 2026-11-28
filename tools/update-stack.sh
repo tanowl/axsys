@@ -89,8 +89,11 @@ cmd_deploy() {
   cmd_test
   local ts; ts=$(date +%Y%m%d-%H%M%S)
   log "DB dump before deploy"
-  docker compose exec -T db sh -c 'exec mariadb-dump --single-transaction --routines -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' \
-    | gzip > "$LOG_DIR/pre-deploy-$ts.sql.gz" || die "DB dump failed - nothing changed"
+  # Dumps hold personal data (names, card numbers): owner-only, here and for earlier ones.
+  ( umask 077
+    docker compose exec -T db sh -c 'exec mariadb-dump --single-transaction --routines -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' \
+      | gzip > "$LOG_DIR/pre-deploy-$ts.sql.gz" ) || die "DB dump failed - nothing changed"
+  chmod 600 "$LOG_DIR"/pre-deploy-*.sql.gz 2>/dev/null || true
   [[ -s $LOG_DIR/pre-deploy-$ts.sql.gz ]] || die "DB dump is empty - nothing changed"
   for img in "${APP_IMAGES[@]}"; do
     docker image inspect "$img:latest" >/dev/null 2>&1 && docker tag "$img:latest" "$img:rollback"
