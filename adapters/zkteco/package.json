@@ -1,0 +1,26 @@
+{
+  "name": "axsys-zkteco",
+  "version": "1.0.0",
+  "description": "AXSYS – ZKTeco C3-400 / ZKAccess hardware adapter",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "keywords": [
+    "zkteco",
+    "zkaccess",
+    "c3-400",
+    "access-control",
+    "door-controller"
+  ],
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev":   "nodemon index.js",
+    "test":  "node --test test/"
+  },
+  "dependencies": {
+    "axios":   "^1.7.2",
+    "dotenv":  "^16.4.5"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.4"
+  }
+}

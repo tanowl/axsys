@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+
+# Build output
+client-dist/
+dist/
+
+# Secrets — never commit
+.env
+
+# Logs
+*.log
+
+# Release artifacts
+release/
+*.tar.gz
+
+# Local site deployment config (per-install, never published)
+deploy/
+
+# Local backups (backup.sh writes here by default)
+# (the folder itself is tracked so a fresh clone owns it - if Docker creates it, it is root-owned
+# and restore.sh / update-stack.sh cannot write there)
+backups/*
+!backups/.gitkeep
+
+# Python scratch (protocol capture tooling)
+__pycache__/
+*.pyc
+
+# OS / editor
+.DS_Store
+Thumbs.db
+
+.env.*
+!.env.example
+# Site-specific files (seed, migration scripts) - see site/README.md
+site/
+*.bak
+*.orig
+*.pre-*
+C3400_PROTOCOL.md.old

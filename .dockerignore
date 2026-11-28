@@ -1,0 +1,6 @@
+# Build context is the repo root (server/Dockerfile is multi-stage).
+# Keep secrets and heavy/derived dirs out of the image build.
+**/node_modules
+client-dist
+.env
+*.log

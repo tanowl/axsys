@@ -1,0 +1,161 @@
+# AXSYS Access Control — self-contained Docker stack
+#
+# Prereqs:  copy .env.example to .env and fill in the secrets, then
+#           docker compose up -d --build
+#
+# Layout:
+#   db   – MariaDB (single volume, schema auto-applied on first init)
+#   api  – Express API that ALSO serves the built SPA + WebSocket on one port
+#   zkteco-adapter – polls ZKTeco C3-400 controllers, calls the API over the
+#                    internal compose network (door unlock works because the
+#                    API can reach the adapter by container name)
+
+services:
+  db:
+    image: mariadb:11.8@sha256:73c35e8483b56390cc98f8d6d9840244bd03c929aea7109490641b9389a18088   # pinned; refresh via tools/update-stack.sh
+    container_name: axsys-db
+    restart: unless-stopped
+    # Small-footprint tuning for a 2 GB host: cap the InnoDB buffer pool,
+    # disable performance_schema (~150 MB saved, no functional impact here)
+    # and limit connections (the API pool uses 5).
+    command:
+      - --innodb-buffer-pool-size=128M
+      - --performance-schema=OFF
+      - --max-connections=50
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: axsys
+      MYSQL_USER: axsys
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      # run mariadb-upgrade (after backing up system tables) when a refreshed image is a newer release
+      MARIADB_AUTO_UPGRADE: "1"
+    volumes:
+      - dbdata:/var/lib/mysql
+      # server/schema.sql is the single source of truth for the schema
+      - ./server/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+      - ./sql/002_seed.sql:/docker-entrypoint-initdb.d/002_seed.sql:ro
+    ports:
+      # Host access for DB tooling only — bound to loopback so MariaDB is not
+      # reachable from the LAN.
+      - "127.0.0.1:3307:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  api:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: axsys-api
+    restart: unless-stopped
+    environment:
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_NAME: axsys
+      DB_USER: axsys
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      PORT: 3005
+      NODE_ENV: production
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_EXPIRES_IN: 8h
+      ADAPTER_PASSWORD: ${ADAPTER_PASSWORD:?Set ADAPTER_PASSWORD in .env}
+      # Key for encrypt-at-rest of board passwords (devices.password). Optional:
+      # when unset the API derives it from JWT_SECRET. Rotating it invalidates
+      # stored device passwords — see server/lib/passwordVault.js.
+      DEVICE_PASSWORD_KEY: ${DEVICE_PASSWORD_KEY:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8085}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      APP_URL: ${APP_URL:-}
+      ZK_ADAPTER_HOST: zkteco-adapter
+      ZK_ADAPTER_PORT: "3002"
+      MQTT_ADAPTER_HOST: mqtt-adapter
+      MQTT_ADAPTER_PORT: "3003"
+      # Log retention (see server/lib/retention.js): each stream is capped by
+      # size and evicted oldest-first.
+      ACCESS_LOG_MB: ${ACCESS_LOG_MB:-5}
+      SYSTEM_LOG_MB: ${SYSTEM_LOG_MB:-2}
+      AUDIT_LOG_MB: ${AUDIT_LOG_MB:-5}
+      # Site timezone (reports, schedules, nightly jobs). IANA name, e.g. Europe/London.
+      SITE_TZ: ${SITE_TZ:-Australia/Sydney}
+      # Email this address when a board stays offline (needs SMTP_*). Empty = screen only.
+      ALERT_EMAIL: ${ALERT_EMAIL:-}
+      OFFLINE_ALERT_MINUTES: ${OFFLINE_ALERT_MINUTES:-10}
+    ports:
+      # Bind loopback only: (example.com/axsys)
+      # and on the dev box itself, never on the host's public interfaces.
+      - "127.0.0.1:8085:3005"   # SPA + API + WebSocket
+    networks:
+      - default
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3005/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ZKTeco C3-400 controller driver. On the compose network so the API can
+  # reach it at zkteco-adapter:3002 for remote unlock (this was broken when
+  # the adapter ran with host networking).
+  zkteco-adapter:
+    build: ./adapters/zkteco
+    container_name: axsys-zkteco
+    restart: unless-stopped
+    environment:
+      AXSYS_API_URL: http://api:3005/api
+      AXSYS_USERNAME: adapter
+      AXSYS_PASSWORD: ${ADAPTER_PASSWORD}
+      ADAPTER_PORT: 3002
+      POLL_INTERVAL_MS: 5000
+      ZK_PASSWORD: ${ZK_PASSWORD:-}
+      # Name:IP:Port[:Serial] — names + IPs MUST match the `devices` table in
+      # AXSYS. Serial (4th field, or from the devices table's serial_number)
+      # is required for card-swipe polling.
+      CONTROLLERS: ${CONTROLLERS}
+      # env-only = run only CONTROLLERS, ignore the devices table (test machines with a prod DB copy)
+      ADAPTER_BOARDS: ${ADAPTER_BOARDS:-}
+      HISTORY_SYNC: ${HISTORY_SYNC:-true}
+      HISTORY_BACKFILL_DAYS: ${HISTORY_BACKFILL_DAYS:-30}
+      HISTORY_PULL_HOUR: ${HISTORY_PULL_HOUR:-2}
+      # true: nightly pull reads only records past each board's read marker, then
+      # advances it (seconds per board). false = full re-read of every board's log
+      # (minutes per board) - only needed if other software (ZKBio) shares the marker.
+      HISTORY_USE_MARKER: ${HISTORY_USE_MARKER:-true}
+      # HISTORY_PULL_HOUR is read in this timezone (without it the container is UTC
+      # and "2" meant ~1 PM Sydney). Board timestamps are unaffected.
+      TZ: ${SITE_TZ:-Australia/Sydney}
+      # ZK_TRACE: "Pool"
+      # true = never write to the boards (cards, doors, schedules); door open and monitoring still work
+      ADAPTER_READ_ONLY: ${ADAPTER_READ_ONLY:-false}
+    depends_on:
+      api:
+        condition: service_healthy
+    # Variant-A boards reconnect every few seconds, so the adapter logs a
+    # steady stream; cap it so logs cannot fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  dbdata:

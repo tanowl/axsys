@@ -1,0 +1,5 @@
+# Host junk and dev-only files must not enter the image.
+node_modules
+test
+.env.example
+*.log
