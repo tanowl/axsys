@@ -7,7 +7,7 @@ import { evBadge, catOf } from './shared.jsx';
  *
  * A slim filter row sits directly under the column headers — one free-text
  * search box per column (case-insensitive substring, blank matches all), with
- * a from/to date-time range under the Timestamp header. The header + filter row
+ * a from/to date range (whole days, site time) under the Timestamp header. The header + filter row
  * stay sticky while the body scrolls. Used by both the live feed and the
  * access-history tab so the two share the exact same compact look.
  */
@@ -96,8 +96,8 @@ export default function FilterableEventsTable({
               {filters && (
                 <tr className="ce-filters">
                   <td className="ce-col-ts">
-                    <input type="datetime-local" value={tsFrom} onChange={e => setTsFrom(e.target.value)} aria-label="From date-time" title="From"/>
-                    <input type="datetime-local" value={tsTo} onChange={e => setTsTo(e.target.value)} aria-label="To date-time" title="To"/>
+                    <input type="date" value={tsFrom} max={tsTo || undefined} onChange={e => setTsFrom(e.target.value)} aria-label="From date" title="From (whole day, site time)"/>
+                    <input type="date" value={tsTo} min={tsFrom || undefined} onChange={e => setTsTo(e.target.value)} aria-label="To date" title="To (whole day, site time)"/>
                   </td>
                   <td className="ce-col-person"><input value={fPerson} onChange={e => setFPerson(e.target.value)} placeholder="Filter…" aria-label="Filter person"/></td>
                   <td className="ce-col-pid"><input value={fPid} onChange={e => setFPid(e.target.value)} placeholder="Filter…" aria-label="Filter person ID"/></td>

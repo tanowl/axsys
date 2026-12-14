@@ -36,7 +36,7 @@ export function siteToday(now = new Date()) {
 
 // Start (ms) of a YYYY-MM-DD day in the site timezone
 export function siteDayStartMs(day) {
-  const [y, m, d] = day.split('-').map(Number);
+  const [y, m, d] = String(day).slice(0, 10).split('-').map(Number);   // tolerate a date-time value
   const guess = Date.UTC(y, m - 1, d);
   const off = t => { const p = parts(new Date(t), { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
     return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(t / 1000) * 1000; };
