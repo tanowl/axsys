@@ -72,6 +72,11 @@ export function useLiveEvents() {
           try {
             const msg = JSON.parse(e.data);
             if (msg.type === 'event' && msg.event) pushEvents([msg.event]);
+            // a shared-receiver duplicate denial was deleted after it was shown
+            if (msg.type === 'events-removed' && Array.isArray(msg.ids)) {
+              const gone = new Set(msg.ids.map(Number));
+              setEvents(prev => prev.filter(ev => !gone.has(Number(ev.id))));
+            }
           } catch (_) {}
         };
         ws.onclose = () => {

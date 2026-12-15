@@ -234,6 +234,16 @@ server.listen(PORT, BIND, async () => {
 });
 
 async function runRetention() {
+  // Duplicate denials from a shared receiver (lib/duplicateDenials): most are
+  // deleted as they arrive; this sweeps up any that slipped through. The first
+  // run on a database cleans the whole log (about a minute on a large one).
+  try {
+    const { execute, query } = require('./db');
+    const { removed, full } = await require('./lib/duplicateDenials').purge(execute, query);
+    if (removed || full) console.log(`[retention] removed ${removed} duplicate denials${full ? ' (one-off clean-up of the whole log)' : ''}`);
+  } catch (err) {
+    console.error('[retention] duplicate-denial purge failed:', err.message);
+  }
   try {
     const { streams } = await pruneLogs();
     const kb = n => Math.round(n / 1024);

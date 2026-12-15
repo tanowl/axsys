@@ -121,6 +121,14 @@ async function applyMigrations() {
     await pool.query('ALTER TABLE events ADD COLUMN imported TINYINT(1) NOT NULL DEFAULT 0');
     console.log('[DB] Migration: added events.imported');
   }
+  if (evCols.size) {
+    // card + time lookups for the duplicate-denial check (lib/duplicateDenials) (a few ms instead of seconds)
+    const idx = await pool.query("SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'events' AND index_name = 'idx_card_ts' LIMIT 1");
+    if (!idx.length) {
+      await pool.query('ALTER TABLE events ADD INDEX idx_card_ts (card_number(32), ts)');
+      console.log('[DB] Migration: added events.idx_card_ts');
+    }
+  }
 
   // devices: per-device Wiegand format + parameter overrides (fresh volumes
   // get these columns from schema.sql). NULL format = system default.

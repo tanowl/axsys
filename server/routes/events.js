@@ -4,6 +4,13 @@ const { query, execute } = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { wallToUtcString, dayBoundsUtc, getSiteTz } = require('../lib/siteTime');
 const { cleanImportEvent, importSql, importParams, MAX_BATCH } = require('../lib/eventImport');
+const { removeForEvent } = require('../lib/duplicateDenials');
+
+// Delete duplicate denials from a shared receiver. Best-effort: never fails the store.
+async function dropDuplicates(id, type) {
+  try { return await removeForEvent(execute, query, id, type); }
+  catch (e) { console.error('[Events] shared-receiver check failed:', e.message); return []; }
+}
 
 // GET /api/events?limit=100&offset=0&type=&door_id=&person_id=&unknown=1&alarm=1&from=&to=&after_id=
 router.get('/', requireAuth, async (req, res) => {
@@ -71,6 +78,8 @@ router.post('/', requireAuth, async (req, res) => {
        person_uid||null, card_number||null, is_alarm?1:0, is_unknown?1:0, device_id||null, key]
     );
     if (key && !r.affectedRows) return res.status(200).json({ duplicate: true });
+    const dropped = await dropDuplicates(Number(r.insertId), event_type);
+    const selfDropped = dropped.includes(Number(r.insertId));
     const newEvent = {
       id: Number(r.insertId), event_type, door_id, door_name,
       person_id, person_name, person_uid, card_number,
@@ -79,7 +88,11 @@ router.post('/', requireAuth, async (req, res) => {
     };
     // Broadcast to WebSocket clients
     try {
-      require('../broadcaster').broadcast({ type: 'event', event: newEvent });
+      const b = require('../broadcaster');
+      if (!selfDropped) b.broadcast({ type: 'event', event: newEvent });
+      // a grant can remove a denial the live monitor already shows
+      const gone = dropped.filter(x => x !== Number(r.insertId));
+      if (gone.length) b.broadcast({ type: 'events-removed', ids: gone });
     } catch (_) {
       // WebSocket broadcast is best-effort — never block event storage
     }
@@ -123,7 +136,7 @@ router.post('/import', requireAuth, async (req, res) => {
           await new Promise(ok => setTimeout(ok, 50 * attempt));
         }
       }
-      if (r.affectedRows) inserted++; else duplicates++;
+      if (r.affectedRows) { inserted++; await dropDuplicates(Number(r.insertId), c.event_type); } else duplicates++;
     }
     res.json({ inserted, duplicates, rejected });
   } catch (e) { console.error('[Events] import failed:', e.code || '', e.message);

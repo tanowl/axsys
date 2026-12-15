@@ -248,6 +248,7 @@ CREATE TABLE IF NOT EXISTS events (
   INDEX idx_door      (door_id),
   INDEX idx_unknown   (is_unknown),
   INDEX idx_alarm     (is_alarm),
+  INDEX idx_card_ts   (card_number(32), ts),
   UNIQUE KEY uq_events_source_key (source_key)
 );
 
