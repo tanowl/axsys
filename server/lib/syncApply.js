@@ -84,7 +84,7 @@ async function logRow(devId, runId, mode, c, ok, detail) {
 
 async function readBoard(dev) {
   const { callAdapter, ZK_ADAPTER_HOST, ZK_ADAPTER_PORT } = require('../adapterClient');
-  const r = await callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, `/users?controllerSn=${encodeURIComponent(dev.name)}`, null, 'GET', 60000);
+  const r = await callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, `/users?controllerSn=${encodeURIComponent(dev.name)}&controllerIp=${encodeURIComponent(dev.ip || '')}`, null, 'GET', 60000);
   if (r.status !== 200) throw new Error((r.body && r.body.error) || `adapter returned HTTP ${r.status}`);
   if (r.body.complete === false) throw new Error('the board read was incomplete, so nothing was changed');
   return r.body;
@@ -128,7 +128,7 @@ async function learnMap(dev, board, desired) {
   let boardTz = null;
   try {
     const { callAdapter, ZK_ADAPTER_HOST, ZK_ADAPTER_PORT } = require('../adapterClient');
-    const r = await callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, `/timezones?controllerSn=${encodeURIComponent(dev.name)}`, null, 'GET', 60000);
+    const r = await callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, `/timezones?controllerSn=${encodeURIComponent(dev.name)}&controllerIp=${encodeURIComponent(dev.ip || '')}`, null, 'GET', 60000);
     if (r.status === 200 && r.body.complete !== false && Array.isArray(r.body.timezones)) boardTz = r.body.timezones;
   } catch (_) { /* fall back below */ }
   const { matchSchedule } = require('./boardSchedules');
@@ -181,7 +181,7 @@ async function callWithRetry(fn) {
 }
 
 async function readCard(dev, pin) {
-  const r = await zkCall(`/user?controllerSn=${encodeURIComponent(dev.name)}&pin=${encodeURIComponent(pin)}`, null, 'GET');
+  const r = await zkCall(`/user?controllerSn=${encodeURIComponent(dev.name)}&controllerIp=${encodeURIComponent(dev.ip || '')}&pin=${encodeURIComponent(pin)}`, null, 'GET');
   if (r.status !== 200) throw new Error(`read-back failed (HTTP ${r.status})`);
   return r.body.found ? r.body.user : null;
 }

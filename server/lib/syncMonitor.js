@@ -19,7 +19,7 @@ async function checkDevice(dev) {
   running.add(dev.id);
   const rec = { device_id: dev.id, ok: 0, error: null, read_complete: 1, board_cards: 0, axsys_cards: 0, n_missing: 0, n_extra: 0, n_mismatched: 0, n_idle: 0, details: null };
   try {
-    const r = await zkRead(`/users?controllerSn=${encodeURIComponent(dev.name)}`);
+    const r = await zkRead(`/users?controllerSn=${encodeURIComponent(dev.name)}&controllerIp=${encodeURIComponent(dev.ip || '')}`);
     if (r.status !== 200) throw new Error((r.body && r.body.error) || `adapter returned HTTP ${r.status}`);
     const { desiredBoardUsers } = require('./boardProvision');
     const desired = await desiredBoardUsers(dev.id);

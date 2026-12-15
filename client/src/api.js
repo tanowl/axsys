@@ -128,9 +128,11 @@ export const devices = {
   list:   ()          => get('/devices'),
   create: (data)      => post('/devices', data),
   update: (id, data)  => put(`/devices/${id}`, data),
-  delete: (id)        => del(`/devices/${id}`),
+  delete: (id, confirmName) => del(`/devices/${id}?confirm=${encodeURIComponent(confirmName || '')}`),
+  deletePreview: (id) => get(`/devices/${id}/delete-preview`),
   clear:  (id)        => post(`/devices/${id}/clear`, {}),
-  replace:(id, data)  => post(`/devices/${id}/replace`, data),
+  replace:(id, data)  => post(`/devices/${id}/replace`, data),          // starts a job: { job }
+  replaceJob: (job)   => get(`/devices/replace-jobs/${job}`),
   check:  (id)        => get(`/devices/${id}/check`),
   alerts: ()          => get('/devices/alerts'),
   syncCheck: (id)     => post(`/devices/${id}/sync/check`, {}),

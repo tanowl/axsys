@@ -852,8 +852,8 @@ const adapterServer = http.createServer(async (req, res) => {
       }
 
       if (url.pathname === '/user') {
-        const { controllerSn, pin, name, card, privilege, password, doors, timezones, startTime, endTime } = payload;
-        const controller = findController(controllerSn);
+        const { controllerSn, controllerIp, pin, name, card, privilege, password, doors, timezones, startTime, endTime } = payload;
+        const controller = findController(controllerSn) || findController(controllerIp);
         if (!controller) return sendJson(res, 404, { error: `Controller ${controllerSn} not configured` });
         if (!(await waitConnected(controller))) {
           return sendJson(res, 503, { error: `Controller ${controllerSn} not connected` });

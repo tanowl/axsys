@@ -48,7 +48,7 @@ function callAdapter(host, port, path, body = null, method = 'POST', timeoutMs =
 }
 
 // Convenience wrappers bound to the configured adapter hosts.
-const zkCall   = (path, body, method = 'POST') => callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, path, body, method);
+const zkCall   = (path, body, method = 'POST', timeoutMs) => callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, path, body, method, timeoutMs);
 const mqttCall = (path, body, method = 'POST') => callAdapter(MQTT_ADAPTER_HOST, MQTT_ADAPTER_PORT, path, body, method);
 
 module.exports = {

@@ -235,6 +235,7 @@ details.advanced summary:hover{color:var(--indigo)}
 .audit-when{color:var(--slate-400);font-size:12px;font-family:'DM Mono',monospace;flex-shrink:0}
 .loading-spinner{display:flex;align-items:center;justify-content:center;padding:32px;color:var(--slate-400);gap:10px;font-size:13.5px}
 .error-banner{background:var(--rose-light);border:1px solid var(--rose);border-radius:8px;padding:10px 16px;color:var(--rose);font-size:13.5px;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+.success-banner{background:var(--emerald-light);border:1px solid #059669;border-radius:8px;padding:10px 16px;color:#059669;font-size:13.5px;margin-bottom:12px;display:flex;align-items:center;gap:8px}
 
 /* Access group rows — single-line horizontal cards */
 .group-row{display:flex;align-items:center;gap:14px;padding:10px 14px;min-width:0}

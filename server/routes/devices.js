@@ -229,10 +229,37 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
   } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 
+// GET /api/devices/:id/delete-preview — what deleting this device removes from AXSYS (read-only).
+router.get('/:id/delete-preview', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const rows = await query('SELECT name, ip FROM devices WHERE id=?', [id]);
+    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
+    const n = async sql => Number((await query(sql, [id]))[0].n) || 0;
+    res.json({
+      name: rows[0].name, ip: rows[0].ip,
+      doors:       await n('SELECT COUNT(*) n FROM doors WHERE device_id=?'),
+      readers:     await n('SELECT COUNT(*) n FROM readers r LEFT JOIN doors d ON d.id=r.door_id WHERE r.device_id=? OR d.device_id=' + id),
+      groupLinks:  await n('SELECT COUNT(*) n FROM access_group_doors agd JOIN doors d ON d.id=agd.door_id WHERE d.device_id=?'),
+      accessRules: await n('SELECT COUNT(*) n FROM access_rules ar JOIN doors d ON d.id=ar.door_id WHERE d.device_id=?'),
+      events:      await n('SELECT COUNT(*) n FROM events e WHERE e.device_id=? OR e.door_id IN (SELECT id FROM doors WHERE device_id=' + id + ')'),
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// DELETE /api/devices/:id?confirm=<exact device name> — removes the device and, through the
+// database's cascades, its doors, readers, access-group door links and access rules. Events are
+// kept (unlinked). The board itself is not touched. The exact name is required so a stray click
+// or a script can't delete a device by accident.
 router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
   try {
+    const rows = await query('SELECT name, ip FROM devices WHERE id=?', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
+    if (String(req.query.confirm ?? '') !== rows[0].name) {
+      return res.status(400).json({ error: `To delete this device, confirm with its exact name ("${rows[0].name}")` });
+    }
     await execute('DELETE FROM devices WHERE id=?', [req.params.id]);
-    await audit(req, 'Deleted device', `id:${req.params.id}`);
+    await audit(req, 'Deleted device', `${rows[0].name} (${rows[0].ip}) id:${req.params.id}`);
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -249,13 +276,14 @@ router.post('/:id/clear', requireAuth, requireAdmin, async (req, res) => {
     if (!isZkType(dev.type)) {
       return res.status(400).json({ error: `Clear data is only supported for ZKTeco controllers (${dev.type} is not one)` });
     }
-    const result = await zkCall('/clear', { controllerSn: dev.name, controllerIp: dev.ip });
+    const result = await zkCall('/clear', { controllerSn: dev.name, controllerIp: dev.ip }, 'POST', 10 * 60 * 1000); // a wipe can take minutes
     if (result.status !== 200) {
       return res.status(result.status).json(result.body || { error: 'Clear data failed' });
     }
     const cleared = (result.body && result.body.cleared != null) ? result.body.cleared : 0;
-    await audit(req, 'Cleared device data', `${dev.name} (${dev.ip}) — ${cleared} user(s) removed`);
-    res.json({ ok: true, cleared });
+    const rulesCleared = (result.body && result.body.rulesCleared != null) ? result.body.rulesCleared : 0;
+    await audit(req, 'Cleared device data', `${dev.name} (${dev.ip}) — ${cleared} card(s), ${rulesCleared} door rule(s) removed`);
+    res.json({ ok: true, cleared, rulesCleared });
   } catch (e) {
     console.error('[Devices] Clear error:', e.message);
     res.status(503).json({ error: `Adapter unavailable: ${e.message}` });
@@ -265,26 +293,52 @@ router.post('/:id/clear', requireAuth, requireAdmin, async (req, res) => {
 // POST /api/devices/:id/replace — ZKBio-style "Replace Board".
 // Re-provisions the controller from the AXSYS DB so a replacement board ends up
 // configured exactly like the board it replaces: door options (incl. keep-open),
-// timezone definitions, and every user (per-card pin + per-door access).
-// Body: { clear?: boolean } — wipe the board's user table first (default false;
-// new boards are usually already empty, and the variant-A clear may be a no-op).
-// Returns a per-step report; `ok` is false when any step had failures, and each
-// entry carries its own `ok`/`error` so a partial failure can be retried.
+// timezone definitions, and every user (per-card pin + per-door access), then reads
+// the cards back to prove they landed.
+// Body: { clear?: boolean } — wipe the board's cards and door rules first (default false).
+// A full wipe-and-load takes minutes on a busy board, longer than a request should stay open
+// (proxies and browsers cut long requests off), so it runs as a background job: this returns
+// 202 { job } at once and GET /api/devices/replace-jobs/:job reports progress and, when done,
+// the per-step report.
+const replaceJobs = new Map(); // job id -> { deviceId, state: running|done|failed, progress, report, error, started, finished }
 router.post('/:id/replace', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const rows = await query('SELECT name, ip, type FROM devices WHERE id=?', [req.params.id]);
+    const deviceId = Number(req.params.id);
+    const rows = await query('SELECT name, ip, type FROM devices WHERE id=?', [deviceId]);
     if (!rows.length) return res.status(404).json({ error: 'Device not found' });
     if (!isZkType(rows[0].type)) {
       return res.status(400).json({ error: `Replace board is only supported for ZKTeco controllers (${rows[0].type} is not one)` });
     }
+    for (const j of replaceJobs.values()) {
+      if (j.deviceId === deviceId && j.state === 'running') return res.status(409).json({ error: `Replace board is already running on ${rows[0].name}`, job: j.id });
+    }
+    // Forget finished jobs after an hour so the map can't grow without bound.
+    for (const [id, j] of replaceJobs) if (j.finished && Date.now() - j.finished > 3600e3) replaceJobs.delete(id);
+    const id = require('crypto').randomUUID();
+    const job = { id, deviceId, state: 'running', progress: { stage: 'starting' }, report: null, error: null, started: Date.now(), finished: null };
+    replaceJobs.set(id, job);
     const { provisionDevice } = require('../lib/boardProvision');
-    const report = await provisionDevice(Number(req.params.id), { clear: !!req.body?.clear });
-    await audit(req, 'Replaced board', `${rows[0].name} (${rows[0].ip})`);
-    res.json(report);
+    provisionDevice(deviceId, { clear: !!req.body?.clear, onProgress: p => { job.progress = p; } })
+      .then(async report => {
+        Object.assign(job, { state: 'done', report, finished: Date.now() });
+        await audit(req, 'Replaced board', `${rows[0].name} (${rows[0].ip})${req.body?.clear ? ' — wiped first' : ''} — ${report.ok ? 'ok' : 'with failures'}`).catch(() => {});
+      })
+      .catch(e => {
+        console.error('[Devices] Replace board error:', e.message);
+        Object.assign(job, { state: 'failed', error: `Adapter unavailable: ${e.message}`, finished: Date.now() });
+      });
+    res.status(202).json({ job: id });
   } catch (e) {
     console.error('[Devices] Replace board error:', e.message);
     res.status(503).json({ error: `Adapter unavailable: ${e.message}` });
   }
+});
+
+// GET /api/devices/replace-jobs/:job — progress / result of a Replace board job.
+router.get('/replace-jobs/:job', requireAuth, requireAdmin, (req, res) => {
+  const j = replaceJobs.get(req.params.job);
+  if (!j) return res.status(404).json({ error: 'Replace job not found (the server may have restarted)' });
+  res.json({ state: j.state, progress: j.progress, report: j.report, error: j.error });
 });
 
 // GET /api/devices/:id/check — read-only comparison of the board against AXSYS: cards missing from the
@@ -296,7 +350,7 @@ router.get('/:id/check', requireAuth, requireAdmin, async (req, res) => {
     if (!rows.length) return res.status(404).json({ error: 'Device not found' });
     const dev = rows[0];
     if (!isZkType(dev.type)) return res.status(400).json({ error: `Board check is only supported for ZKTeco controllers (${dev.type} is not one)` });
-    const r = await zkCall(`/users?controllerSn=${encodeURIComponent(dev.name)}`, null, 'GET');
+    const r = await zkCall(`/users?controllerSn=${encodeURIComponent(dev.name)}&controllerIp=${encodeURIComponent(dev.ip || '')}`, null, 'GET');
     if (r.status !== 200) return res.status(r.status === 404 ? 404 : 502).json({ error: (r.body && r.body.error) || `adapter returned HTTP ${r.status}` });
     const { diffBoard } = require('../lib/boardDrift');
     const { desiredBoardUsers } = require('../lib/boardProvision');

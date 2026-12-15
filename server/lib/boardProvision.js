@@ -204,11 +204,13 @@ async function desiredBoardUsers(deviceId) {
   return results;
 }
 
-async function provisionUsers(deviceId) {
+async function provisionUsers(deviceId, onProgress = () => {}) {
   const device = (await require('../db').query('SELECT name, ip FROM devices WHERE id = ?', [deviceId]))[0];
   if (!device) throw new Error(`device ${deviceId} not found`);
   const results = [];
-  for (const u of await desiredBoardUsers(deviceId)) {
+  const wanted = await desiredBoardUsers(deviceId);
+  onProgress({ stage: 'cards', done: 0, total: wanted.length });
+  for (const u of wanted) {
     const res = await zkCall('/user', {
       controllerSn: device.name,
       controllerIp: device.ip,
@@ -227,14 +229,41 @@ async function provisionUsers(deviceId) {
       ok: res.status === 200,
       error: res.status === 200 ? null : (res.body && res.body.error) || `HTTP ${res.status}`,
     });
+    onProgress({ stage: 'cards', done: results.length, total: wanted.length });
   }
   return results;
+}
+
+// Compare the board's card table with the cards just pushed. Returns
+// { ok, boardCards, checked, missing: [{ card, pin }], wrong: [{ card, pin, boardCard }], error }.
+async function verifyUsers(device, pushed) {
+  const { callAdapter, ZK_ADAPTER_HOST, ZK_ADAPTER_PORT } = require('../adapterClient');
+  const out = { ok: false, boardCards: null, checked: 0, missing: [], wrong: [], error: null };
+  try {
+    const q = `controllerSn=${encodeURIComponent(device.name)}&controllerIp=${encodeURIComponent(device.ip || '')}`;
+    const r = await callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, `/users?${q}`, null, 'GET', 60000);
+    if (r.status !== 200) throw new Error((r.body && r.body.error) || `adapter returned HTTP ${r.status}`);
+    if (r.body.complete === false) throw new Error('the board returned only part of its card table');
+    const onBoard = new Map((r.body.users || []).map(u => [String(u.pin), u]));
+    out.boardCards = onBoard.size;
+    for (const u of (pushed || []).filter(x => x.ok)) {
+      out.checked++;
+      const b = onBoard.get(String(Number(u.pin)));
+      if (!b) out.missing.push({ card: u.card, pin: u.pin });
+      else if (String(b.cardNumber) !== String(Number(u.card))) out.wrong.push({ card: u.card, pin: u.pin, boardCard: b.cardNumber });
+    }
+    out.ok = !out.missing.length && !out.wrong.length;
+  } catch (e) {
+    out.error = e.message;
+  }
+  return out;
 }
 
 // Full replace-board provisioning. Returns a per-step report so the operator
 // can see exactly what succeeded / failed and retry only the failed piece.
 //   clear: wipe the board's user table first (like ZKBio's clear-on-add)
-async function provisionDevice(deviceId, { clear = false } = {}) {
+//   onProgress({ stage, done?, total? }): called as each stage starts / each card is written
+async function provisionDevice(deviceId, { clear = false, onProgress = () => {} } = {}) {
   const db = require('../db');
   const device = (await db.query('SELECT name, ip, type FROM devices WHERE id = ?', [deviceId]))[0];
   if (!device) throw new Error(`device ${deviceId} not found`);
@@ -242,7 +271,9 @@ async function provisionDevice(deviceId, { clear = false } = {}) {
   const report = { device: device.name, ip: device.ip, steps: {} };
 
   if (clear) {
-    const res = await zkCall('/clear', { controllerSn: device.name, controllerIp: device.ip });
+    onProgress({ stage: 'wipe' });
+    // A wipe deletes and re-checks every card and door rule: minutes on a busy board, not seconds.
+    const res = await zkCall('/clear', { controllerSn: device.name, controllerIp: device.ip }, 'POST', 10 * 60 * 1000);
     report.steps.clear = {
       ok: res.status === 200,
       cleared: (res.body && res.body.cleared != null) ? res.body.cleared : null,
@@ -251,11 +282,13 @@ async function provisionDevice(deviceId, { clear = false } = {}) {
   }
 
   // 1) Door options (incl. keep-open state)
+  onProgress({ stage: 'doors' });
   const doors = await deviceDoors(deviceId);
   report.steps.doorOptions = await provisionDoorOptions(doors);
   report.doors = doors.length;
 
   // 2) Timezone definitions
+  onProgress({ stage: 'schedules' });
   const tzRows = await deviceTimezones(deviceId);
   report.steps.timezones = [];
   for (const t of tzRows) {
@@ -271,7 +304,13 @@ async function provisionDevice(deviceId, { clear = false } = {}) {
   }
 
   // 3) Users (cards + pins + access)
-  report.steps.users = await provisionUsers(deviceId);
+  report.steps.users = await provisionUsers(deviceId, onProgress);
+
+  // 4) Read the cards back. A board ACKs a write even when it lands in the wrong columns (a
+  //    board whose table layout differs from what the adapter expects), so "pushed" alone
+  //    proves nothing: every card pushed must now be on the board under its pin.
+  onProgress({ stage: 'verify' });
+  report.steps.verify = await verifyUsers(device, report.steps.users);
 
   // Rollup
   const count = arr => Array.isArray(arr) ? arr.filter(x => x && x.ok !== false).length : 0;
@@ -281,6 +320,7 @@ async function provisionDevice(deviceId, { clear = false } = {}) {
   if (count(report.steps.doorOptions) < total(report.steps.doorOptions)) report.ok = false;
   if (count(report.steps.timezones) < total(report.steps.timezones)) report.ok = false;
   if (count(report.steps.users) < total(report.steps.users)) report.ok = false;
+  if (!report.steps.verify.ok) report.ok = false;
   report.summary = {
     doors: report.doors,
     doorOptionsOk: count(report.steps.doorOptions),
@@ -290,4 +330,4 @@ async function provisionDevice(deviceId, { clear = false } = {}) {
   return report;
 }
 
-module.exports = { provisionDevice, deviceDoors, deviceTimezones, provisionUsers, desiredBoardUsers, provisionDoorOptions };
+module.exports = { provisionDevice, verifyUsers, deviceDoors, deviceTimezones, provisionUsers, desiredBoardUsers, provisionDoorOptions };

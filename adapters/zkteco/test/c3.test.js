@@ -858,3 +858,69 @@ test('board Device Start record (event 206, door 0, no card) is a system event, 
   assert.equal(ev.cardNumber, null);
   assert.equal(ev.sourceKey, 'SN1:864738149:0:0:206'); // unchanged, so already-stored rows still de-duplicate
 });
+
+// ── Board-reported table layout (schema 0x06 reply) ─────────────────────────
+const { parseSchema } = require('../c3');
+const SCHEMA_OLD_A = 'user=1,UID=i1,CardNo=i2,Pin=s3,Password=s4,Group=i5,StartTime=i6,EndTime=i7,Name=s8,SuperAuthorize=i9,Disable=i10\r\nuserauthorize=2,Pin=s1,AuthorizeTimezoneId=i2,AuthorizeDoorId=i3\r\ntimezone=4,TimezoneId=i1';
+const SCHEMA_A = 'user=1,CardNo=i1,Pin=i2,Password=s3,Group=i4,StartTime=i5,EndTime=i6,SuperAuthorize=i7\nuserauthorize=2,Pin=i1,AuthorizeTimezoneId=i2,AuthorizeDoorId=i3';
+const SCHEMA_B = 'user=1,UID=i1,CardNo=i2,Pin=i3,Password=s4,Group=i5,StartTime=i6,EndTime=i7,Name=s8,SuperAuthorize=i9\nuserauthorize=2,Pin=i1,AuthorizeTimezoneId=i2,AuthorizeDoorId=i3';
+
+test('parseSchema keys tables by id and keeps field ids and types', () => {
+  const s = parseSchema('\x12\x34' + SCHEMA_OLD_A); // a leading session token must not matter
+  assert.equal(s[1].name, 'user');
+  assert.deepEqual(s[1].fields.find(f => f.name === 'Pin'), { name: 'Pin', type: 's', id: 3 });
+  assert.deepEqual(s[2].fields.map(f => f.id), [1, 2, 3]);
+  assert.equal(s[4].fields[0].name, 'TimezoneId');
+});
+
+test('the user layout follows the board schema, not the login variant', () => {
+  const c = new C3Controller({ name: 'test', ip: '1.2.3.4' });
+  c.variant = 'A';
+  assert.equal(c._userLayout().pinId, 2, 'no schema: the variant A guess');
+  c._applySchema(SCHEMA_OLD_A);
+  const L = c._userLayout();
+  assert.equal(L.pinId, 3);
+  assert.equal(L.pin.type, 's');
+  assert.equal(L.uid.id, 1);
+  assert.deepEqual(L.fields.map(f => f.name), ['UID', 'CardNo', 'Pin', 'Password', 'Group', 'StartTime', 'EndTime', 'Name', 'SuperAuthorize']);
+  c._applySchema('garbage'); // a later unreadable reply keeps the last good layout
+  assert.equal(c._userLayout().pinId, 3);
+  const a = new C3Controller({ name: 'a', ip: '1.2.3.5' }); a.variant = 'A'; a._applySchema(SCHEMA_A);
+  assert.equal(a._userLayout().pinId, 2);
+  const b = new C3Controller({ name: 'b', ip: '1.2.3.6' }); b.variant = 'B'; b._applySchema(SCHEMA_B);
+  assert.equal(b._userLayout().pinId, 3);
+  assert.equal(b._userLayout().pin.type, 'i');
+});
+
+test('setUser writes the pin as text where the board stores it as text', async () => {
+  const c = new C3Controller({ name: 'test', ip: '1.2.3.4' });
+  const s = attach(fakeSocket(), c);
+  c.socket = s; c.connected = true; c.variant = 'A';
+  c._applySchema(SCHEMA_OLD_A);
+  const deletes = [];
+  c._deleteRows = async (table, field, value) => { deletes.push([table, field.id, field.type, value]); return true; };
+  const p = c.setUser({ pin: 913, cardNumber: 1234567, doors: [{ doorId: 1, timezoneId: 1 }] });
+  for (let i = 0; i < 2; i++) s.emit('data', frame(0xC8, Buffer.alloc(0)));
+  await p;
+  const bodies = s.writes.map(b => b.subarray(5, -3));
+  assert.deepEqual(deletes, [[2, 1, 's', '913']], 'door rules deleted by the text pin column');
+  assert.deepEqual(bodies[0], Buffer.from(
+    '01080203040506070809' +   // table 1, fields 2..9 (UID is never written)
+    '0387d612' +               // CardNo 1234567
+    '03393133' +               // Pin "913" as text
+    '000000000000', 'hex'));
+  assert.deepEqual(bodies[1], Buffer.from('0203010203' + '03393133' + '0101' + '0101', 'hex'), 'door rule with a text pin');
+});
+
+test('setUser keeps the integer pin encoding on boards that store it as a number', async () => {
+  const c = new C3Controller({ name: 'test', ip: '1.2.3.4' });
+  const s = attach(fakeSocket(), c);
+  c.socket = s; c.connected = true; c.variant = 'B';
+  c._applySchema(SCHEMA_B);
+  c._deleteRows = async () => true;
+  c._hasSession = () => false;
+  const p = c.setUser({ pin: 101, cardNumber: 14457007 });
+  s.emit('data', frame(0xC8, Buffer.alloc(0)));
+  await p;
+  assert.deepEqual(s.writes[0].subarray(5, -3), Buffer.from('01080203040506070809' + '03af98dc' + '0165' + '000000000000', 'hex'));
+});

@@ -508,7 +508,7 @@ class C3Controller extends EventEmitter {
       // a session that jumps straight to polling. Set ZK_A_FULL_INIT=false to restore the old behaviour.
       if (A_FULL_INIT) {
         this.socket.write(buildFrame(CMD.GET_SCHEMA, Buffer.alloc(0)));
-        await this._collectResponse(1500, 200, false);          // schema reply (~900 bytes), not fatal
+        this._applySchema(await this._collectResponse(1500, 200, false)); // schema reply (~900 bytes), not fatal
       }
       console.log(`[C3] ${this.name}: firmware variant A (challenge handshake)`);
     } else if (first.cmd === CMD.RESPONSE) {
@@ -532,10 +532,22 @@ class C3Controller extends EventEmitter {
       // 6. Drain the schema response (a single large frame — 2-byte length
       //    allows >255-byte payloads). Not fatal: firmware that never sends it
       //    must not break the connection.
-      await this._collectResponse(1000, 150, false);
+      this._applySchema(await this._collectResponse(1000, 150, false));
     } else {
       throw new Error(`${this.name}: unexpected reply to connect (cmd 0x${first.cmd.toString(16)}: ${first.payload.toString('hex')})`);
     }
+  }
+
+  // Keep the board's own table layout from its schema reply. Kept across reconnects: a later
+  // session whose schema reply is missing or unreadable keeps the last good one.
+  _applySchema(text) {
+    const schema = parseSchema(text);
+    if (!schema[1] && !schema[2]) return;
+    const prev = this._schemaKey;
+    this._schema = schema;
+    const desc = id => (schema[id] ? schema[id].fields.map(f => `${f.name}=${f.type}${f.id}`).join(',') : 'none');
+    this._schemaKey = `${desc(1)}|${desc(2)}`;
+    if (this._schemaKey !== prev) console.log(`[C3] ${this.name}: table layout from board: user(${desc(1)}) userauthorize(${desc(2)})`);
   }
 
   // Handle inbound bytes (also used directly by unit tests with a fake socket).
@@ -968,8 +980,7 @@ class C3Controller extends EventEmitter {
 
   // Every door rule stored on the board: [{ pin, timezoneId, doorId }]
   async readAllAuthorize() {
-    const fields = [{ name: 'Pin', id: 1 }, { name: 'AuthorizeTimezoneId', id: 2 }, { name: 'AuthorizeDoorId', id: 3 }];
-    const { rows, complete } = await this._readAllRows(0x02, fields);
+    const { rows, complete } = await this._readAllRows(0x02, this._authLayout().fields);
     return { complete, rules: rows.map(r => ({ pin: String(r.Pin), timezoneId: r.AuthorizeTimezoneId, doorId: r.AuthorizeDoorId })) };
   }
 
@@ -1154,23 +1165,24 @@ class C3Controller extends EventEmitter {
     //    and Name ascii strings; integers as `[len][le bytes]`. Empty fields are
     //    a single `0x00` len byte.
     const L = this._userLayout();
-    const vals = {
-      CardNo: buildIntVal(Number(cardNumber)),      // minimal LE, as the SDK writes
-      Pin: pinVal(pinStr),                          // integer column
-      Password: buildLenStr(password),
-      Group: buildIntVal(group),
-      StartTime: buildIntVal(boardDate(startTime)), // YYYYMMDD (0 = always valid)
-      EndTime: buildIntVal(boardDate(endTime)),     // YYYYMMDD (0 = never expires)
-      Name: buildLenStr(name || ''),
-      SuperAuthorize: buildIntVal(0),
+    // Each value is encoded by the column's type from the board's schema (Pin is text on some boards).
+    const raw = {
+      CardNo: Number(cardNumber),                   // minimal LE, as the SDK writes
+      Password: password,
+      Group: group,
+      StartTime: boardDate(startTime),              // YYYYMMDD (0 = always valid)
+      EndTime: boardDate(endTime),                  // YYYYMMDD (0 = never expires)
+      Name: name || '',
+      SuperAuthorize: 0,
     };
     const cols = L.fields.filter(f => f.name !== 'UID');  // UID is board-assigned, never written
     const userBody = Buffer.concat([
       Buffer.from([0x01, cols.length, ...cols.map(f => f.id)]),
-      ...cols.map(f => vals[f.name]),
+      ...cols.map(f => (f.name === 'Pin' ? encodePin(f, pinStr) : encodeField(f, raw[f.name]))),
     ]);
     // Edits must revoke doors that are no longer granted, so clear this pin's door rules first.
-    await this._deleteRows(0x02, 0x01, pinStr, 'userauthorize');
+    const A = this._authLayout();
+    await this._deleteRows(0x02, A.pin, pinStr, 'userauthorize');
     await this._writeTable(userBody, 'user');
 
     // 2) Per-door access. ZKAccess grants one userauthorize row per door where
@@ -1193,11 +1205,10 @@ class C3Controller extends EventEmitter {
         // C3400_PROTOCOL.md. The built-in timezone 1 (24/7) needs no write.
         console.warn(`[C3] ${this.name}: timezone ${tz} is not 24/7 — its definition is not programmed; access may revert to the board default`);
       }
+      const authVals = { AuthorizeTimezoneId: Number(tz) || 1, AuthorizeDoorId: authorizeDoorId & 0xff };
       const authBody = Buffer.concat([
-        Buffer.from([0x02, 0x03, 0x01, 0x02, 0x03]),          // table 2, 3 fields
-        pinVal(pinStr),                                        // Pin (integer)
-        Buffer.from([0x01]), Buffer.from([Number(tz) || 1]),   // AuthorizeTimezoneId (len 1)
-        Buffer.from([0x01]), Buffer.from([authorizeDoorId & 0xff]), // AuthorizeDoorId (len 1)
+        Buffer.from([0x02, A.fields.length, ...A.fields.map(f => f.id)]),   // table 2, its 3 fields
+        ...A.fields.map(f => (f.name === 'Pin' ? encodePin(f, pinStr) : encodeField(f, authVals[f.name]))),
       ]);
       await this._writeTable(authBody, `userauthorize door ${authorizeDoorId}`);
     }
@@ -1208,12 +1219,36 @@ class C3Controller extends EventEmitter {
   // Variant B boards (seen on .195): user=1,UID=i1,CardNo=i2,Pin=i3,Password=s4,Group=i5,
   // StartTime=i6,EndTime=i7,Name=s8,SuperAuthorize=i9. Variant A boards (seen on .191): no UID
   // and no Name - user=1,CardNo=i1,Pin=i2,Password=s3,Group=i4,StartTime=i5,EndTime=i6,SuperAuthorize=i7.
+  // Some older variant A boards report the B layout with Pin as a string (user=1,UID=i1,CardNo=i2,
+  // Pin=s3,…), so the board's own schema wins whenever it was received; the variant guess is only a
+  // fallback for a board that never answered the schema request.
   _userLayout() {
-    const names = this.variant === 'A'
-      ? ['CardNo', 'Pin', 'Password', 'Group', 'StartTime', 'EndTime', 'SuperAuthorize']
-      : ['UID', 'CardNo', 'Pin', 'Password', 'Group', 'StartTime', 'EndTime', 'Name', 'SuperAuthorize'];
-    const fields = names.map((name, i) => ({ name, id: i + 1 }));
-    return { fields, pinId: fields.find(f => f.name === 'Pin').id };
+    const WANT = ['UID', 'CardNo', 'Pin', 'Password', 'Group', 'StartTime', 'EndTime', 'Name', 'SuperAuthorize'];
+    const t = this._schema && this._schema[1];
+    let fields;
+    if (t && t.fields.some(f => f.name === 'CardNo') && t.fields.some(f => f.name === 'Pin')) {
+      fields = t.fields.filter(f => WANT.includes(f.name)).map(f => ({ name: f.name, id: f.id, type: f.type })).sort((a, b) => a.id - b.id);
+    } else {
+      const names = this.variant === 'A'
+        ? ['CardNo', 'Pin', 'Password', 'Group', 'StartTime', 'EndTime', 'SuperAuthorize']
+        : ['UID', 'CardNo', 'Pin', 'Password', 'Group', 'StartTime', 'EndTime', 'Name', 'SuperAuthorize'];
+      fields = names.map((name, i) => ({ name, id: i + 1, type: (name === 'Password' || name === 'Name') ? 's' : 'i' }));
+    }
+    const pin = fields.find(f => f.name === 'Pin');
+    return { fields, pin, pinId: pin.id, uid: fields.find(f => f.name === 'UID') || null };
+  }
+
+  // Layout of the userauthorize (door rule) table: Pin, AuthorizeTimezoneId, AuthorizeDoorId.
+  _authLayout() {
+    const WANT = ['Pin', 'AuthorizeTimezoneId', 'AuthorizeDoorId'];
+    const t = this._schema && this._schema[2];
+    let fields;
+    if (t && WANT.every(n => t.fields.some(f => f.name === n))) {
+      fields = WANT.map(n => t.fields.find(f => f.name === n)).map(f => ({ name: f.name, id: f.id, type: f.type })).sort((a, b) => a.id - b.id);
+    } else {
+      fields = WANT.map((name, i) => ({ name, id: i + 1, type: 'i' }));
+    }
+    return { fields, pin: fields.find(f => f.name === 'Pin') };
   }
 
   // Remove a user and its door rules. Decoded from SDK captures (DeleteDeviceData):
@@ -1221,8 +1256,8 @@ class C3Controller extends EventEmitter {
   // user is table 1 (Pin = field 3). Doors first, then the user. Returns true only if both ACK.
   async deleteUser(pin) {
     const pinStr = String(pin);
-    const a = await this._deleteRows(0x02, 0x01, pinStr, 'userauthorize');
-    const u = await this._deleteRows(0x01, this._userLayout().pinId, pinStr, 'user');
+    const a = await this._deleteRows(0x02, this._authLayout().pin, pinStr, 'userauthorize');
+    const u = await this._deleteRows(0x01, this._userLayout().pin, pinStr, 'user');
     if (!(a && u)) return false;
     // Verify: the board must no longer hold this pin. Boards can apply a delete a moment late
     // (seen on .191), so re-read a few times before calling it a failure.
@@ -1238,11 +1273,15 @@ class C3Controller extends EventEmitter {
     return true;
   }
 
-  async _deleteRows(table, fieldId, pinStr, what) {
-    const body = Buffer.concat([Buffer.from([table, 0x01, fieldId]), pinVal(pinStr)]);
+  // Delete every row of `table` whose `field` equals `value` (the pin, or a UID). `field` is a layout
+  // field { id, type }, so the value is encoded as the board stores it.
+  async _deleteRows(table, field, value, what) {
+    const enc = field.name === 'Pin' ? encodePin(field, value) : encodeField(field, value);
+    const body = Buffer.concat([Buffer.from([table, 0x01, field.id]), enc]);
     const ok = await this._sendBinaryAck(0x09, body);
-    if (ok) console.log(`[C3] ${this.name}: ${what} rows for pin ${pinStr} deleted`);
-    else console.warn(`[C3] ${this.name}: ${what} delete for pin ${pinStr} was not acknowledged`);
+    const label = field.name === 'Pin' ? `pin ${value}` : `${field.name} ${value}`;
+    if (ok) console.log(`[C3] ${this.name}: ${what} rows for ${label} deleted`);
+    else console.warn(`[C3] ${this.name}: ${what} delete for ${label} was not acknowledged`);
     return ok;
   }
 
@@ -1253,7 +1292,7 @@ class C3Controller extends EventEmitter {
       if (!this.socket || !this.socket.writable) throw new Error(`${this.name}: not connected`);
       const tl = this._hasSession() ? 4 : 0;
       const L = this._userLayout();
-      const q = Buffer.concat([Buffer.from([0x01, L.fields.length, ...L.fields.map(f => f.id), 0x00, 0x01, L.pinId]), pinVal(pin)]);
+      const q = Buffer.concat([Buffer.from([0x01, L.fields.length, ...L.fields.map(f => f.id), 0x00, 0x01, L.pinId]), encodePin(L.pin, pin)]);
       const pending = this._readFrame(ZK_TIMEOUT_MS);
       const body = tl ? Buffer.concat([Buffer.from(this._nextToken()), q]) : q;
       this.socket.write(buildFrame(CMD.GET_DATA, body));
@@ -1396,50 +1435,33 @@ class C3Controller extends EventEmitter {
   // board is safe. Returns the number of users removed.
   async clearData() {
     if (!this.connected) throw new Error(`${this.name}: not connected`);
-    const sn = this.serial ? `,sn=${this.serial}` : '';
-    let text = '';
-    try {
-      // fatal=false: a board that stays silent must not kill the session —
-      // treat it as nothing to clear and let the operator check the logs.
-      text = await this.queryData(
-        `DATA QUERY tablename=user,fielddesc=*,filter=All${sn}`,
-        ZK_TIMEOUT_MS, 200, false
-      );
-    } catch (err) {
-      throw new Error(`${this.name}: user table query failed — ${err.message}`);
+    // Binary table reads + deletes, laid out by the board's own schema: the same commands that
+    // card removal uses (the old ASCII `DATA QUERY` route returned nothing on some boards, so a
+    // "clear" silently removed no one). Door rules first, then the cards.
+    const U = this._userLayout(), A = this._authLayout();
+    const [{ users }, { rules }] = [await this.readAllUsers(), await this.readAllAuthorize()];
+    const validPin = p => /^\d+$/.test(String(p)) && Number(p) > 0;
+    let failed = 0;
+    for (const pin of new Set(rules.map(r => r.pin))) {
+      // A rule whose pin isn't a number (written in the wrong format by an earlier, mis-laid-out
+      // push) is deleted by its exact stored text, so a wipe leaves no rules behind.
+      const ok = validPin(pin) ? await this._deleteRows(0x02, A.pin, pin, 'userauthorize')
+        : (A.pin.type === 's' ? await this._deleteRows(0x02, { ...A.pin, name: 'stored pin' }, pin, 'userauthorize') : false);
+      if (!ok) failed++;
     }
-    if (!text.trim()) {
-      console.warn(`[C3] ${this.name}: user table query returned nothing — board may not answer DATA QUERY for the user table`);
-      return { cleared: 0, message: 'no user table returned' };
+    let cleared = 0;
+    for (const u of users) {
+      // Rows written with a wrong layout can carry an unusable pin; delete those by UID when the
+      // table has one.
+      const ok = validPin(u.pin) ? await this._deleteRows(0x01, U.pin, u.pin, 'user')
+        : (U.uid && u.uid ? await this._deleteRows(0x01, U.uid, u.uid, 'user') : false);
+      if (ok) cleared++; else failed++;
     }
-
-    const trimmed = text.trim();
-    if (/^-?\d+$/.test(trimmed)) { // bare result code: 0 = empty table, negative = rejected
-      const code = parseInt(trimmed, 10);
-      if (code < 0) throw new Error(`${this.name}: user table query rejected (code ${code})`);
-      return { cleared: 0, message: 'user table empty' };
-    }
-
-    // Format: user,Cardno=<n>,Pin=<n>,Password=<s>,Group=<n>,StartTime=<n>,EndTime=<n>,SuperAuthorize=<n>
-    const pins = [];
-    for (const line of text.split('\n')) {
-      const l = line.trim();
-      if (!l.startsWith('user')) continue;
-      const kv = l.slice(l.indexOf(',') + 1);
-      for (const pair of kv.split(',')) {
-        const eq = pair.indexOf('=');
-        if (eq === -1) continue;
-        if (pair.slice(0, eq).trim() !== 'Pin') continue;
-        const pin = pair.slice(eq + 1).trim();
-        if (/^\d+$/.test(pin)) pins.push(pin);
-      }
-    }
-    for (const pin of pins) {
-      await this.sendText(`DATA DELETE user Pin=${pin}`);
-      await this.sendText(`DATA DELETE userauthorize Pin=${pin}`);
-    }
-    console.log(`[C3] ${this.name}: cleared ${pins.length} user(s) from the board`);
-    return { cleared: pins.length, message: `${pins.length} user(s) deleted` };
+    const left = (await this.readAllUsers()).users.length;
+    const rulesLeft = (await this.readAllAuthorize()).rules.length;
+    console.log(`[C3] ${this.name}: clear removed ${cleared} of ${users.length} card(s); ${left} card(s) and ${rulesLeft} door rule(s) left on the board${failed ? `, ${failed} delete(s) not acknowledged` : ''}`);
+    if (left || rulesLeft) throw new Error(`${this.name}: clear left ${left} card(s) and ${rulesLeft} door rule(s) on the board`);
+    return { cleared, rulesCleared: rules.length, message: `${cleared} user(s) deleted` };
   }
 
   // Send a text command and surface a negative result code (e.g. -2, -100)
@@ -1520,12 +1542,6 @@ class C3Controller extends EventEmitter {
 // AXSYS sends validity as ZKBio-style seconds; the board stores plain YYYYMMDD (confirmed by SDK
 // read-back). Values already in YYYYMMDD form (or 0) pass through.
 // The board's Pin is an integer column (schema `Pin=i3`), written as [len][LE bytes].
-function pinVal(pin) {
-  const n = Number(pin);
-  if (!Number.isInteger(n) || n <= 0) throw new Error(`pin must be a positive integer for the board user table (got ${pin})`);
-  return buildIntVal(n);
-}
-
 function boardDate(v) {
   v = Number(v) || 0;
   if (v <= 99999999) return v;
@@ -1552,13 +1568,50 @@ function parseTableRows(stream, table, fields) {
       const l = stream[at++];
       if (at + l > stream.length) { ok = false; break; }
       const v = stream.subarray(at, at + l); at += l;
-      row[f.name] = (f.name === 'Password' || f.name === 'Name') ? v.toString('ascii') : num(v);
+      row[f.name] = isTextField(f) ? v.toString('latin1') : num(v);   // latin1 keeps every byte (ascii drops the top bit)
     }
     if (!ok) { complete = false; break; }
     rows.push(row); o = at;
   }
   return { rows, complete };
 }
+
+// Parse the board's schema text (the 0x06 reply) into { [tableId]: { name, fields: [{ name, id, type }] } }.
+// The text is `name=<tableId>,Field=<type><fieldId>,…` per table, tables separated by non-printable bytes,
+// e.g. `user=1,UID=i1,CardNo=i2,Pin=s3,…`. Types: i = integer, s = string, L = long, B = binary.
+// Keyed by table id (not name) so a session token that happens to precede the first table name in a
+// variant B reply can't garble the lookup. Firmware differs: Pin is an integer on most boards but a
+// string on some older ones, and the user table may or may not start with a UID column.
+function parseSchema(text) {
+  const out = {};
+  for (const seg of String(text || '').split(/[^\x20-\x7e]+/)) {
+    const parts = seg.split(',');
+    const head = /([A-Za-z_]\w*)=(\d+)$/.exec(parts[0] || '');
+    if (!head) continue;
+    const fields = [];
+    for (const p of parts.slice(1)) {
+      const f = /^(\w+)=([A-Za-z])(\d+)$/.exec(p.trim());
+      if (f) fields.push({ name: f[1], type: f[2], id: Number(f[3]) });
+    }
+    if (fields.length) out[Number(head[2])] = { name: head[1], fields };
+  }
+  return out;
+}
+
+// Encode one table value by its schema type: strings as `[len][ascii]`, numbers as `[len][le bytes]`.
+function encodeField(field, value) {
+  return field.type === 's' ? buildLenStr(value == null ? '' : String(value)) : buildIntVal(Number(value) || 0);
+}
+
+// Encode a pin for its column: a positive integer either way, sent as text when the column is a string.
+function encodePin(field, pin) {
+  const n = Number(pin);
+  if (!Number.isInteger(n) || n <= 0) throw new Error(`pin must be a positive integer for the board user table (got ${pin})`);
+  return field && field.type === 's' ? buildLenStr(String(n)) : buildIntVal(n);
+}
+
+// Is this column text? The schema type when known; otherwise the historic name-based guess.
+const isTextField = f => (f.type ? f.type === 's' : (f.name === 'Password' || f.name === 'Name'));
 
 function userFromRow(r) {
   return { uid: r.UID, cardNumber: r.CardNo, pin: String(r.Pin), password: r.Password, group: r.Group,
@@ -1575,7 +1628,7 @@ function parseUserRow(buf, layout) {
     if (o >= buf.length) return null;
     const l = buf[o++]; if (o + l > buf.length) return null;
     const v = buf.subarray(o, o + l); o += l;
-    out[f.name] = (f.name === 'Password' || f.name === 'Name') ? v.toString('ascii') : num(v);
+    out[f.name] = isTextField(f) ? v.toString('latin1') : num(v);
   }
   return { uid: out.UID, cardNumber: out.CardNo, pin: String(out.Pin), password: out.Password, group: out.Group,
     startTime: out.StartTime, endTime: out.EndTime, name: out.Name, superAuthorize: out.SuperAuthorize };
@@ -1591,7 +1644,7 @@ function buildLeInt(n, bytes = 4) {
 
 // Encode a string as a ZKAccess table value: [len][ascii bytes].
 function buildLenStr(s) {
-  const str = Buffer.from(String(s), 'ascii');
+  const str = Buffer.from(String(s), 'latin1');   // byte-for-byte, so a value read back can be written back exactly
   return Buffer.concat([Buffer.from([str.length]), str]);
 }
 
@@ -1607,4 +1660,4 @@ function buildIntVal(n) {
   return Buffer.concat([Buffer.from([bytes]), le]);
 }
 
-module.exports = { A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };
+module.exports = { A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };
