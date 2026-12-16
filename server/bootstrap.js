@@ -121,6 +121,10 @@ async function applyMigrations() {
     await pool.query('ALTER TABLE events ADD COLUMN imported TINYINT(1) NOT NULL DEFAULT 0');
     console.log('[DB] Migration: added events.imported');
   }
+  // Card numbers saved with a stray space before input was trimmed (routes/persons.js).
+  // (Compare lengths: the collation ignores trailing spaces, so number <> TRIM(number) is false.)
+  const padded = await pool.query("UPDATE tokens SET number = TRIM(number) WHERE CHAR_LENGTH(number) <> CHAR_LENGTH(TRIM(number))");
+  if (padded.affectedRows) console.log(`[DB] Migration: trimmed ${padded.affectedRows} card number(s)`);
   if (evCols.size) {
     // card + time lookups for the duplicate-denial check (lib/duplicateDenials) (a few ms instead of seconds)
     const idx = await pool.query("SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'events' AND index_name = 'idx_card_ts' LIMIT 1");

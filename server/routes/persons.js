@@ -10,6 +10,19 @@ const {
   validateTokenNumber, checkDuplicatePolicy, isFullTimeSchedule,
 } = require('./settings');
 
+// Card numbers arrive from forms, Access History "Register" and imports. A stray
+// space ("1117177 ") is stored as typed and never matches the board's number, so
+// the board check reports the card as different forever. Trim them on the way in.
+const trimNumber = v => (typeof v === 'string' ? v.trim() : v);
+router.use((req, _res, next) => {
+  const b = req.body;
+  if (b && typeof b === 'object') {
+    if ('number' in b) b.number = trimNumber(b.number);
+    if (Array.isArray(b.tokens)) for (const t of b.tokens) if (t && typeof t === 'object' && 'number' in t) t.number = trimNumber(t.number);
+  }
+  next();
+});
+
 // ── C3-400 whitelist sync (via the zkteco adapter REST) ────────────────────
 // The C3-400 boards keep a local user whitelist (DATA UPDATE / DATA DELETE
 // user) plus per-door access rules (DATA UPDATE / DATA DELETE userauthorize).
@@ -125,25 +138,8 @@ async function allC3Devices() {
   return query(`SELECT id, name, ip FROM devices WHERE type <> 'MQTT'`);
 }
 
-// Resolve the board Pin for a token — a stable per-CARD ZK-style user id.
-// Each card gets its own Pin so deleting one card only removes that card from
-// the board (mirrors ZK Access). Existing tokens keep the pin carried from the
-// ZK export (the raw personnel id — 101, 908, 9998, 4981962 — which is what
-// ZK actually wrote to the boards, per the ZKBio command log and board
-// transactions); new cards allocate the next free pin ABOVE the highest in
-// use, so they never collide with the imported ZK range (up to 3849914) or
-// with each other.
-async function tokenPin(tokenId) {
-  const rows = await query('SELECT pin FROM tokens WHERE id = ?', [tokenId]);
-  if (!rows.length) throw new Error(`token ${tokenId} not found`);
-  if (rows[0].pin != null) return Number(rows[0].pin);
-  // Allocate the next free pin above the highest used (fallback floor 400 for
-  // fresh systems with no imported ZK pins).
-  const used = await query('SELECT MAX(pin) AS mx FROM tokens');
-  let next = Math.max(Number(used[0].mx) || 399, 399) + 1;
-  await execute('UPDATE tokens SET pin = ? WHERE id = ? AND pin IS NULL', [next, tokenId]);
-  return next;
-}
+// The board Pin for a token: lib/tokenPin (shared with board check / Replace board).
+const { tokenPin } = require('../lib/tokenPin');
 
 // Load a token's board credential: its per-card pin plus the fields the board
 // user row needs (card number, validity window, keypad PIN).

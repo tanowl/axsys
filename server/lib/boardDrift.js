@@ -51,11 +51,11 @@ function diffBoard(desired, rawUsers, rules, opts = {}) {
     const pin = String(d.pin);
     wanted.add(pin);
     const recs = byPin.get(pin) || [];
-    const b = recs.find(r => String(r.cardNumber) === String(d.card)) || recs[0];
+    const b = recs.find(r => String(r.cardNumber).trim() === String(d.card).trim()) || recs[0];
     if (!b) { out.missing.push({ pin, card: String(d.card) }); continue; }
     matched.add(b);
     const problems = [];
-    if (String(b.cardNumber) !== String(d.card)) problems.push(`card on board ${b.cardNumber}, AXSYS ${d.card}`);
+    if (String(b.cardNumber).trim() !== String(d.card).trim()) problems.push(`card on board ${b.cardNumber}, AXSYS ${d.card}`);
     if (!opts.endDateOnly && Number(b.startTime) !== zkSecondsToYmd(d.startTime)) problems.push(`start date ${b.startTime} vs ${zkSecondsToYmd(d.startTime)}`);
     if (Number(b.endTime) !== zkSecondsToYmd(d.endTime)) problems.push(`end date ${b.endTime} vs ${zkSecondsToYmd(d.endTime)}`);
     // opts.tzMap {door number: {AXSYS schedule id: board schedule number}}: when every hours-limited schedule this card uses is

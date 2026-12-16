@@ -178,7 +178,9 @@ async function desiredBoardUsers(deviceId) {
       ? String(card.number).slice(0, 8)
       : (card.pin_password ? String(card.pin_password).slice(0, 8) : '');
 
-    const pin = card.pin != null ? Number(card.pin) : card.tokenId; // per-card pin
+    // Per-card pin. A new card may not have one yet: allocate it the same way
+    // adding the card does (never the token id, or the card lands on the board twice).
+    const pin = card.pin != null ? Number(card.pin) : await require('./tokenPin').tokenPin(card.tokenId);
     const usedDefs = new Map();
     const doors = [];
     for (const list of perDoor.values()) {

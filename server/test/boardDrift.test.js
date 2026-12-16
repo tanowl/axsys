@@ -77,3 +77,9 @@ test('diffBoard: unwired spare relays can be left out of the comparison', () => 
     [{ pin: '5', cardNumber: 1, startTime: 0, endTime: 0 }], [{ pin: '5', timezoneId: 1, doorId: 15 }], o);
   assert.equal(d.inSync, true);   // 15 = all four relays; 3 and 4 are spares
 });
+
+test('diffBoard: a stray space in the AXSYS card number is not a difference', () => {
+  const d = diffBoard([want(501, '1234567 ', [{ authorizeDoorId: 1, timezoneId: 1 }])],
+    [{ pin: '501', cardNumber: 1234567, startTime: 0, endTime: 0 }], [{ pin: '501', timezoneId: 1, doorId: 1 }]);
+  assert.equal(d.inSync, true); assert.deepEqual(d.mismatched, []);
+});
