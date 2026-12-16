@@ -924,3 +924,96 @@ test('setUser keeps the integer pin encoding on boards that store it as a number
   await p;
   assert.deepEqual(s.writes[0].subarray(5, -3), Buffer.from('01080203040506070809' + '03af98dc' + '0165' + '000000000000', 'hex'));
 });
+
+// ── Boards that keep Pin as a string: live 36-byte records and text pins in the stored log ──
+// Records captured from a variant A test board (Pin=s3) on 2026-12-16 after Wiegand reads on
+// reader 1: a granted card (event 0, pin "7654321"), an unregistered card (event 27, pin "0")
+// and the idle record (event 255). Card numbers and pins are made up (same byte layout as captured).
+const RT36_GRANTED = '87d6120037363534333231000000000000000000000000000000000004010000798ba533';
+const RT36_UNREG   = 'ae08000030000000000000000000000000000000000000000000000004011b00868ba533';
+const RT36_IDLE    = '00000000300000000000000000000000000000000000000000000000c800ff007d8ba533';
+
+test('live poll on a text-pin board decodes 36-byte records', () => {
+  const c = new C3Controller({ name: 'test', ip: '1.2.3.4' });
+  c.variant = 'A';
+  c._applySchema(SCHEMA_OLD_A);
+  const events = [];
+  c.on('event', e => events.push(e));
+  c._parseRtRecords(Buffer.from(RT36_GRANTED + RT36_UNREG + RT36_IDLE, 'hex'));
+  assert.equal(events.length, 2); // the idle record is not an event
+  assert.equal(events[0].cardNumber, '1234567');
+  assert.equal(events[0].pin, '7654321');
+  assert.equal(events[0].door, 1);
+  assert.equal(events[0].eventType, 'Access Granted');
+  assert.equal(events[1].cardNumber, '2222');
+  assert.equal(events[1].pin, null);
+  assert.equal(events[1].door, 1);
+  assert.equal(events[1].eventType, 'Unregistered Card');
+});
+
+test('live record size follows the reply length when the schema is missing', () => {
+  const { rtRecordSize } = require('../c3');
+  assert.equal(rtRecordSize(36, false), 36);
+  assert.equal(rtRecordSize(32, false), 16);
+  assert.equal(rtRecordSize(32, true), 16);
+  assert.equal(rtRecordSize(72, true), 36);
+});
+
+test('16-byte live records still decode as before', () => {
+  const { decodeRtRecord } = require('../c3');
+  const rec = Buffer.alloc(16);
+  rec.writeUInt32LE(1234567, 0); rec.writeUInt32LE(501, 4);
+  rec[8] = 4; rec[9] = 2; rec[10] = 0; rec[11] = 0; rec.writeUInt32LE(866487161, 12);
+  const f = decodeRtRecord(rec);
+  assert.deepEqual({ cardNo: f.cardNo, pin: f.pin, verify: f.verify, door: f.door, rawEvent: f.rawEvent, zk: f.zk },
+    { cardNo: 1234567, pin: 501, verify: 4, door: 2, rawEvent: 0, zk: 866487161 });
+});
+
+test('parseHistoryRecords reads text pins when the board stores them as text', () => {
+  const int = n => { const b = []; while (n > 0) { b.push(n & 0xff); n = Math.floor(n / 256); } return Buffer.from([b.length, ...b]); };
+  const time = n => { const b = Buffer.alloc(5); b[0] = 4; b.writeUInt32LE(n, 1); return b; };
+  const str = t => Buffer.concat([Buffer.from([t.length]), Buffer.from(t, 'ascii')]);
+  const row = (card, pin, verify, door, ev, zk) =>
+    Buffer.concat([int(card), str(pin), int(verify), int(door), int(ev), int(0), time(zk)]);
+  const stream = Buffer.concat([HISTORY_QUERY.subarray(0, 9),
+    row(1234567, '7654321', 4, 1, 0, 866487161),
+    row(2222, '0', 4, 1, 27, 866487174),
+    row(1234567, '7654321', 4, 1, 0, 866487180)]);
+  const { records, skipped } = parseHistoryRecords(stream, { textPin: true });
+  assert.equal(skipped, 0);
+  assert.deepEqual(records.map(r => [r.cardNo, r.pin, r.door, r.event]),
+    [[1234567, 7654321, 1, 0], [2222, 0, 1, 27], [1234567, 7654321, 1, 0]]);
+});
+
+// Transaction table on the same firmware: Pin first, card number at column 8.
+const SCHEMA_OLD_A_TX = SCHEMA_OLD_A + '\r\ntransaction=5,Pin=s1,Verified=i2,DoorID=i3,EventType=i4,InOutState=i5,Time_second=i6,Index=i7,Cardno=L8,Sitecode=i9';
+const SCHEMA_STD_TX = SCHEMA_B + '\ntransaction=5,Cardno=i1,Pin=i2,Verified=i3,DoorID=i4,EventType=i5,InOutState=i6,Time_second=i7';
+
+test('history query asks for the card column by id on boards that number it differently', () => {
+  const { NEWRECORD_QUERY } = require('../c3');
+  const c = new C3Controller({ name: 'test', ip: '1.2.3.4' });
+  assert.deepEqual(c._historyQuery(false), HISTORY_QUERY); // no schema yet: the captured query
+  c._applySchema(SCHEMA_STD_TX);
+  assert.deepEqual(c._historyQuery(false), HISTORY_QUERY); // standard layout: unchanged
+  assert.deepEqual(c._historyQuery(true), NEWRECORD_QUERY);
+  c._applySchema(SCHEMA_OLD_A_TX);
+  assert.deepEqual([...c._historyQuery(false)], [5, 7, 8, 1, 2, 3, 4, 5, 6, 0, 0]);
+  assert.deepEqual([...c._historyQuery(true)], [5, 7, 8, 1, 2, 3, 4, 5, 6, 1, 1, 0]);
+  assert.equal(c._textPin(), true);
+});
+
+test('parseHistoryRecords decodes a text-pin board stream as captured', () => {
+  // Reply to the query above (05 07 08 01..06), then three records: device start,
+  // a granted read (card 1234567, pin "7654321") and an unregistered read (card 2222, pin "0").
+  const stream = Buffer.from('050708010203040506' +
+    '0100013001c8010001ce0102045c8ba533' +
+    '0387d6120737363534333231010401010100010004798ba533' +
+    '02ae08013001040101011b010004868ba533', 'hex');
+  const { records, skipped } = parseHistoryRecords(stream, { textPin: true });
+  assert.equal(skipped, 0);
+  assert.deepEqual(records.map(r => [r.cardNo, r.pin, r.verify, r.door, r.event, r.inout, r.zk]), [
+    [0, 0, 200, 0, 206, 2, 866487132],
+    [1234567, 7654321, 4, 1, 0, 0, 866487161],
+    [2222, 0, 4, 1, 27, 0, 866487174],
+  ]);
+});

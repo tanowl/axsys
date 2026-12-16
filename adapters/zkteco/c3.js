@@ -141,6 +141,30 @@ function zkTimeToLocalString(n) {
 
 
 
+// Live (0x0B poll) record size: 16 bytes with an integer pin, 36 with a text pin. The schema
+// decides; if the reply length only fits the other size, trust the length.
+function rtRecordSize(bodyLen, textPin) {
+  const want = textPin ? 36 : 16, other = textPin ? 16 : 36;
+  if (bodyLen % want !== 0 && bodyLen % other === 0) return other;
+  return want;
+}
+
+// Decode one live record (16- or 36-byte layout, see C3Controller._parseRtRecords).
+function decodeRtRecord(rec) {
+  const t = rec.length === 36 ? 20 : 0; // extra bytes taken by the text pin (24 bytes instead of 4)
+  let pin;
+  if (t) {
+    const txt = rec.subarray(4, 28).toString('latin1').replace(/\0[\s\S]*$/, '');
+    pin = /^\d+$/.test(txt) ? Number(txt) : 0;
+  } else {
+    pin = rec.readUInt32LE(4);
+  }
+  return {
+    cardNo: rec.readUInt32LE(0), pin, verify: rec[4 + t + 4], door: rec[4 + t + 5], rawEvent: rec[4 + t + 6],
+    inout: rec[4 + t + 7], zk: rec.readUInt32LE(4 + t + 8), raw: rec.toString('hex'),
+  };
+}
+
 // Build the adapter event for one board record. Shared by the live poll (16-byte
 // records) and the stored-history pull so both produce identical events and the
 // same `sourceKey`, which lets AXSYS drop a swipe it already stored live.
@@ -193,15 +217,29 @@ const HISTORY_QUERY = Buffer.from([5, 7, 1, 2, 3, 4, 5, 6, 7, 0, 0]);
 // read marker; the marker moves ONLY when the PC then sends MARK_READ [5].
 const NEWRECORD_QUERY = Buffer.from([5, 7, 1, 2, 3, 4, 5, 6, 7, 1, 1, 0]);
 const TRANSACTION_TABLE = Buffer.from([5]);
+// Column order the history parser expects (matched to the board schema by name).
+const HISTORY_FIELDS = ['Cardno', 'Pin', 'Verified', 'DoorID', 'EventType', 'InOutState', 'Time_second'];
 const ZK_TIME_MAX = 3_200_000_000; // far beyond year 2099 in packed form
 
-function _historyRecordAt(st, o) {
+// `textPin`: the board keeps Pin as a string (schema `Pin=s2`), stored as `[len][ascii digits]`
+// instead of a little-endian integer. Read as an integer it comes out as junk ("0" = 48) and
+// longer pins (> 4 bytes) made the row look malformed, so it was skipped.
+function _historyRecordAt(st, o, textPin = false) {
   let p = o;
   const f = [];
   for (let k = 0; k < 7; k++) {
     if (p >= st.length) return null;
     const l = st[p];
-    if (l > 4 || p + 1 + l > st.length) return null;
+    if (p + 1 + l > st.length) return null;
+    if (k === 1 && textPin) {
+      if (l > 24) return null;
+      const txt = st.subarray(p + 1, p + 1 + l).toString('latin1').replace(/\0+$/, '');
+      if (!/^\d*$/.test(txt)) return null;
+      f.push(txt ? Number(txt) : 0);
+      p += 1 + l;
+      continue;
+    }
+    if (l > (k === 0 ? 8 : 4)) return null; // card may be a long (L) column
     let v = 0;
     for (let i = l - 1; i >= 0; i--) v = v * 256 + st[p + 1 + i];
     f.push(v);
@@ -215,20 +253,20 @@ function _historyRecordAt(st, o) {
 // Decode a GetDeviceData transaction stream into records. Tolerates the rare
 // malformed row (2 in 72k on the live B board) by resyncing to the next run of
 // valid records; `skipped` counts those. A trailing partial record is dropped.
-function parseHistoryRecords(stream, { headerLen = 9 } = {}) {
+function parseHistoryRecords(stream, { headerLen = 9, textPin = false } = {}) {
   const records = [];
   let skipped = 0;
   let o = headerLen;
   const chainOk = (at, n = 4) => {
     for (let i = 0; i < n; i++) {
-      const r = _historyRecordAt(stream, at);
+      const r = _historyRecordAt(stream, at, textPin);
       if (!r) return i > 0 && at >= stream.length - 40; // end of data is fine
       at = r.next;
     }
     return true;
   };
   while (o < stream.length) {
-    const r = _historyRecordAt(stream, o);
+    const r = _historyRecordAt(stream, o, textPin);
     if (r) {
       const [cardNo, pin, verify, door, event, inout, zk] = r.f;
       records.push({ cardNo, pin, verify, door, event, inout, zk, ts: zkTimeToLocalString(zk) });
@@ -546,8 +584,8 @@ class C3Controller extends EventEmitter {
     const prev = this._schemaKey;
     this._schema = schema;
     const desc = id => (schema[id] ? schema[id].fields.map(f => `${f.name}=${f.type}${f.id}`).join(',') : 'none');
-    this._schemaKey = `${desc(1)}|${desc(2)}`;
-    if (this._schemaKey !== prev) console.log(`[C3] ${this.name}: table layout from board: user(${desc(1)}) userauthorize(${desc(2)})`);
+    this._schemaKey = `${desc(1)}|${desc(2)}|${desc(5)}`;
+    if (this._schemaKey !== prev) console.log(`[C3] ${this.name}: table layout from board: user(${desc(1)}) userauthorize(${desc(2)}) transaction(${desc(5)})`);
   }
 
   // Handle inbound bytes (also used directly by unit tests with a fake socket).
@@ -771,6 +809,9 @@ class C3Controller extends EventEmitter {
   // Door confirmed from a swipe at door 2 (record `...04 02 d0 00`). Byte 8 = verify type
   // and byte 11 = in/out are inferred (matching the PullSDK record fields); raw hex is
   // attached to each emitted event so they can be checked.
+  // Boards that keep Pin as a string send 36-byte records instead, with the pin as 24 bytes of
+  // NUL-padded ASCII (captured on a variant A board, 2026-12-16):
+  //   0-3 cardno | 4-27 pin text | 28 verify | 29 door | 30 event | 31 in/out | 32-35 time_second
   _parseRtRecords(payload) {
     // Diagnostic: log whenever the reply differs from the previous one (ignoring the rolling
     // session token and the board clock in the last 4 bytes) so lost swipes can be diagnosed.
@@ -785,30 +826,53 @@ class C3Controller extends EventEmitter {
         console.log(`[C3] ${this.name} poll reply changed: ${frames0.map(f => Buffer.from(f).toString('hex')).join(' | ')}`);
       }
     } catch (_) {}
-    // One board reply = one or more frames; each frame is [4-byte token on variant B] + N x 16-byte records.
+    // One board reply = one or more frames; each frame is [4-byte token on variant B] + N records.
     const frames = payload.frames && payload.frames.length ? payload.frames : [payload];
     let count = 0;
     for (const fr of frames) {
      const body = this._hasSession() || this.variant === 'B' ? fr.subarray(4) : fr; // strip echoed session token
-     for (let off = 0; off + 16 <= body.length; off += 16) {
-      const rec = body.subarray(off, off + 16);
-      const rawEvent = rec[10];
-      if (rawEvent === 0xFF) continue;                 // idle / door-status record, not an event
-      const cardNo = rec.readUInt32LE(0);
-      const pin    = rec.readUInt32LE(4);
-      const zk     = rec.readUInt32LE(12);
-      const dupKey = `${this.ip}:${zk}:${cardNo}:${rawEvent}:${rec[9]}`;
+     const size = rtRecordSize(body.length, this._textPin());
+     for (let off = 0; off + size <= body.length; off += size) {
+      const f = decodeRtRecord(body.subarray(off, off + size));
+      if (f.rawEvent === 0xFF) continue;               // idle / door-status record, not an event
+      const dupKey = `${this.ip}:${f.zk}:${f.cardNo}:${f.rawEvent}:${f.door}`;
       if (!this._seenRecords) this._seenRecords = new Set();
       if (this._seenRecords.has(dupKey)) continue;
       this._seenRecords.add(dupKey);
       if (this._seenRecords.size > 20000) this._seenRecords = new Set([...this._seenRecords].slice(-10000));
       count++;
-      this.emit('event', buildEvent(this, {
-        cardNo, pin, verify: rec[8], door: rec[9], rawEvent, inout: rec[11], zk, raw: rec.toString('hex'),
-      }));
+      this.emit('event', buildEvent(this, f));
      }
     }
     return count;
+  }
+
+  // The event-log request for this board. Most boards number the transaction columns
+  // Cardno=1 … Time_second=7, which is HISTORY_QUERY as captured. Some older firmware puts Pin
+  // first and the card number at column 8 (`transaction=5,Pin=s1,…,Time_second=i6,Index=i7,
+  // Cardno=L8,…`); the board returns columns in the order asked, so ask for them by id in the
+  // order the parser expects. Missing or unreadable schema: the captured query.
+  _historyQuery(newOnly) {
+    const base = newOnly ? NEWRECORD_QUERY : HISTORY_QUERY;
+    const t = this._schema && this._schema[5];
+    if (!t) return base;
+    const ids = HISTORY_FIELDS.map(n => {
+      const f = t.fields.find(x => x.name.toLowerCase() === n.toLowerCase());
+      return f ? f.id : null;
+    });
+    if (ids.some(id => id == null)) return base;
+    return Buffer.from([5, 7, ...ids, ...base.subarray(9)]);
+  }
+
+  // True when the board keeps Pin as a string: its transaction table says so, or (if the schema
+  // reply had no transaction table) its user table does.
+  _textPin() {
+    const s = this._schema || {};
+    for (const id of [5, 1]) {
+      const pin = s[id] && s[id].fields.find(f => f.name.toLowerCase() === 'pin');
+      if (pin) return pin.type === 's';
+    }
+    return false;
   }
 
   // Send the binary real-time-log pull (CMD 0x79). Variant B frames carry the
@@ -890,7 +954,7 @@ class C3Controller extends EventEmitter {
       let committed = false;
       try {
         // The board takes a few seconds to assemble a big table before it answers.
-        const first = await request(CMD.GET_DATA, newOnly ? NEWRECORD_QUERY : HISTORY_QUERY, Math.max(timeoutMs, 30000));
+        const first = await request(CMD.GET_DATA, this._historyQuery(newOnly), Math.max(timeoutMs, 30000));
         let stream = Buffer.alloc(0);
         let total = 0;
         if (first && first.cmd === CMD.DATA_HEADER && first.payload.length >= tl + 17) {
@@ -917,7 +981,7 @@ class C3Controller extends EventEmitter {
           stream = first.payload.subarray(tl);
           total = stream.length;
         }
-        const out = stream.length ? parseHistoryRecords(stream) : { records: [], skipped: 0 };
+        const out = stream.length ? parseHistoryRecords(stream, { textPin: this._textPin() }) : { records: [], skipped: 0 };
         if (newOnly) {
           if (commit && out.records.length) await commit(out.records);
           committed = true;
@@ -1660,4 +1724,4 @@ function buildIntVal(n) {
   return Buffer.concat([Buffer.from([bytes]), le]);
 }
 
-module.exports = { A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };
+module.exports = { rtRecordSize, decodeRtRecord, A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };

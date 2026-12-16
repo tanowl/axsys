@@ -147,6 +147,12 @@ rolls it back. The adapter commits only after the rows are safely stored (at-lea
 
 Each record: seven `[len][LE]` fields — `Cardno, Pin, Verified, DoorID, EventType, InOutState, Time_second`.
 
+The fields come back **in the order requested**, so the adapter asks for them by the ids in the board's own
+schema. Most boards number the columns `Cardno=i1 … Time_second=i7` (the query above). Some older variant A
+firmware uses `transaction=5,Pin=s1,Verified=i2,DoorID=i3,EventType=i4,InOutState=i5,Time_second=i6,Index=i7,Cardno=L8,Sitecode=i9`:
+asking for `01..07` there returns the record Index where the card should be, so the query becomes `05 07 08 01 02 03 04 05 06`.
+On those boards Pin is text (`[len][ascii]`, `"0"` when there is no user). **[live]**
+
 **Time_second** is board-local time, packed:
 `((((yy*12 + mon-1)*31 + day-1)*24 + hh)*60 + mm)*60 + ss`, with `yy = year − 2000`.
 Example: `863819424` = 2026-11-16 21:50:24. The field is always 4 bytes.
@@ -167,6 +173,11 @@ Door rules first, then the user: `02 01 01 <pin>` (userauthorize.Pin = field 1),
 Live swipes come from the `0x0B` poll (every few seconds) and `0x79` log pulls; each event is the same
 record format as above. Live rows and later history pulls describe the same swipes, so AXSYS
 de-duplicates on `source_key = <board serial>:<zk time>:<card>:<door>:<event>`.
+
+The `0x0B` reply carries the records directly: 16 bytes each with an integer pin
+(`cardno(4) pin(4) verify door event inout time(4)`, little-endian). Boards with a text Pin send 36 bytes:
+`cardno(4) pin(24, NUL-padded ASCII) verify door event inout time(4)`. An idle board sends one record with
+event `255`. **[live]**
 
 ## 10. Other commands
 
