@@ -1017,3 +1017,19 @@ test('parseHistoryRecords decodes a text-pin board stream as captured', () => {
     [2222, 0, 4, 1, 27, 0, 866487174],
   ]);
 });
+
+test('a Wiegand format error with no card is not reported as a door open', () => {
+  const c = new C3Controller({ name: 'test', ip: '1.2.3.4' });
+  c.variant = 'A';
+  c._applySchema(SCHEMA_OLD_A);
+  const events = [];
+  c.on('event', e => events.push(e));
+  // Captured: reader 3 with D0/D1 swapped -> event 42, then 20 for the repeat press; a button open (202) stays as is.
+  const rec = (door, ev, zk) => '00000000' + '30'.padEnd(48, '0') + 'c8' + door + ev + '00' + zk;
+  c._parseRtRecords(Buffer.from(rec('03', '2a', '1fa8a533') + rec('03', '14', '20a8a533') + rec('02', 'ca', '21a8a533'), 'hex'));
+  assert.deepEqual(events.map(e => [e.door, e.eventType, e.cardNumber]), [
+    [3, 'Wiegand Format Error', null],
+    [3, 'Too Short Punch Interval', null],
+    [2, 'Door Opened (button/remote)', null],
+  ]);
+});

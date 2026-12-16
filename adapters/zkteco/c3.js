@@ -107,11 +107,17 @@ const EVENT_TYPE = {
   20:   'Too Short Punch Interval', // seen live: repeat swipe within the door's open time
   23:   'Access Denied',          // seen live with a known PIN (card valid, not allowed here/now)
   27:   'Unregistered Card',      // seen live: unknown card on the board (PIN 0)
+  42:   'Wiegand Format Error',   // seen live: reader frame the board could not decode (e.g. D0/D1 swapped), card 0, verify 200
   202:  'Door Opened (button/remote)', // card 0, no PIN: seen on 1-4 door 2, 5-8 doors 2-4 during web-app/exit opens - exact trigger unconfirmed
   206:  'Device Start',
   208:  'Access Granted',
   255:  'Access Denied',
 };
+
+// Codes that report a failed or refused read, never an open. A record with one of these keeps its
+// own label even when it carries no card or PIN (a Wiegand format error has neither), instead of
+// being reported as a button/remote open.
+const NOT_AN_OPEN = new Set([20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 41, 42]);
 
 // Controller-level records: no door, no card, never an alarm.
 const SYSTEM_EVENTS = new Set([206]);
@@ -176,6 +182,7 @@ function buildEvent(ctrl, f) {
   // System records (Device Start) are not door events: keep their own label.
   const system = SYSTEM_EVENTS.has(f.rawEvent);
   const noCard = !system && f.pin === 0 && (f.cardNo === 0 ? f.rawEvent !== 27 : (f.door === 0 && f.cardNo >= 0xFF000000));
+  const failedRead = noCard && NOT_AN_OPEN.has(f.rawEvent);
   return {
     controller:   ctrl.name,
     controllerIp: ctrl.ip,
@@ -184,7 +191,7 @@ function buildEvent(ctrl, f) {
     pin:          f.pin ? String(f.pin) : null,
     door:         f.door,
     verified:     String(f.verify),
-    eventType:    noCard ? 'Door Opened (button/remote)' : (EVENT_TYPE[f.rawEvent] || `Event ${f.rawEvent}`),
+    eventType:    noCard && !failedRead ? 'Door Opened (button/remote)' : (EVENT_TYPE[f.rawEvent] || `Event ${f.rawEvent}`),
     rawEventType: f.rawEvent,
     direction:    f.inout === 1 ? 'out' : 'in',
     isUnknown:    !f.cardNo && !noCard && !system,
@@ -1724,4 +1731,4 @@ function buildIntVal(n) {
   return Buffer.concat([Buffer.from([bytes]), le]);
 }
 
-module.exports = { rtRecordSize, decodeRtRecord, A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };
+module.exports = { NOT_AN_OPEN, rtRecordSize, decodeRtRecord, A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };
