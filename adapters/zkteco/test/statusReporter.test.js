@@ -1,0 +1,73 @@
+'use strict';
+// Online/Offline reporting with a simulated clock.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { statusReporter } = require('../statusReporter');
+
+function rig() {
+  let t = 0;
+  const timers = new Map();
+  let id = 0;
+  const posted = [];
+  const r = statusReporter({
+    post: type => posted.push(`${t / 1000}s ${type}`),
+    churnMs: 60000,
+    now: () => t,
+    setTimer: (fn, ms) => { timers.set(++id, { fn, at: t + ms }); return id; },
+    clearTimer: h => timers.delete(h),
+  });
+  const advance = ms => {
+    const end = t + ms;
+    for (;;) {
+      const next = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next || next[1].at > end) break;
+      t = next[1].at; timers.delete(next[0]); next[1].fn();
+    }
+    t = end;
+  };
+  return { r, posted, advance };
+}
+
+test('a board that never connects after a restart is reported offline (the .201 bug)', () => {
+  const { r, posted, advance } = rig();
+  r.markOffline();                 // first connect attempt fails
+  advance(30000); r.markOffline(); // retries keep failing
+  advance(40000);
+  assert.deepEqual(posted, ['60s System Offline']);
+  advance(600000); r.markOffline();
+  assert.equal(posted.length, 1, 'reported once');
+});
+
+test('a board that connects soon after start is only reported online', () => {
+  const { r, posted, advance } = rig();
+  r.markOffline();
+  advance(10000); r.markOnline();
+  advance(120000);
+  assert.deepEqual(posted, ['70s System Online']);
+});
+
+test('a short drop after a stable connection is not reported', () => {
+  const { r, posted, advance } = rig();
+  r.markOnline(); advance(120000);
+  r.markOffline(); advance(5000); r.markOnline(); advance(120000);
+  assert.deepEqual(posted, ['60s System Online', '185s System Online']);
+});
+
+test('variant-A churn (drops after a few seconds) never floods the log', () => {
+  const { r, posted, advance } = rig();
+  for (let i = 0; i < 50; i++) { r.markOnline(); advance(3000); r.markOffline(); advance(3000); }
+  assert.deepEqual(posted, []);
+});
+
+test('a real outage after a stable connection is reported once', () => {
+  const { r, posted, advance } = rig();
+  r.markOnline(); advance(120000);
+  r.markOffline(); advance(61000);
+  assert.deepEqual(posted, ['60s System Online', '180s System Offline']);
+});
+
+test('stop() cancels anything pending', () => {
+  const { r, posted, advance } = rig();
+  r.markOffline(); r.stop(); advance(120000);
+  assert.deepEqual(posted, []);
+});

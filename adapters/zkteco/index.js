@@ -5,6 +5,7 @@ const axios = require('axios');
 const { C3Controller } = require('./c3');
 const { createControlServer, waitConnected } = require('./controlServer');
 const { c3Routes } = require('./c3Routes');
+const { statusReporter } = require('./statusReporter');
 
 const API_URL          = process.env.AXSYS_API_URL   || 'http://127.0.0.1:3001/api';
 const ADAPTER_PORT     = parseInt(process.env.ADAPTER_PORT     || '3002');
@@ -395,49 +396,15 @@ function startController(cfg) {
   });
   controllers.set(cfg.name, controller);
 
-  let online  = false;
   let backoff = 0;    // first attempt fires immediately
   let timer   = null;
-  // Debounce Online/Offline events so the constant reconnect churn of the
-  // variant-A boards (which drop the session after each request) doesn't flood
-  // the event log/reports with a System Online/Offline pair every few seconds.
-  // A state only posts an event once it has been stable for CHURN_MS.
-  const CHURN_MS = 60000;
-  let stableSince = Date.now(); // when the current `online` state began
-  let pendingEvent = null;      // { type, at } awaiting the stable window
-  let churnTimer = null;
-
-  const clearChurn = () => { if (churnTimer) { clearTimeout(churnTimer); churnTimer = null; } };
-  const settleChurn = () => {
-    clearChurn();
-    if (pendingEvent) {
-      postEvent({ event_type: pendingEvent.type, door_name: cfg.name, device_ip: cfg.ip, is_alarm: false, is_unknown: false });
-      pendingEvent = null;
-    }
-  };
-  const markOnline = () => {
-    if (!online) {
-      online = true;
-      stableSince = Date.now();
-      pendingEvent = { type: 'System Online' };
-      clearChurn();
-      churnTimer = setTimeout(settleChurn, CHURN_MS);
-    }
-  };
-  const markOffline = () => {
-    if (online) {
-      online = false;
-      // If the controller was only up briefly (churn), don't surface an
-      // Offline immediately — only if a genuine outage settles.
-      if (Date.now() - stableSince < CHURN_MS) {
-        clearChurn(); pendingEvent = null; // drop the brief blip entirely
-      } else {
-        pendingEvent = { type: 'System Offline' };
-        clearChurn();
-        churnTimer = setTimeout(settleChurn, CHURN_MS);
-      }
-    }
-  };
+  // Online / Offline reporting, debounced (statusReporter.js). Starts unknown, so a board that
+  // never connects after an adapter restart is still reported offline.
+  const status = statusReporter({
+    post: type => postEvent({ event_type: type, door_name: cfg.name, device_ip: cfg.ip, is_alarm: false, is_unknown: false }),
+  });
+  const markOnline = () => status.markOnline();
+  const markOffline = () => status.markOffline();
 
   let stopped = false;
   const scheduleReconnect = (delay) => {
@@ -449,6 +416,7 @@ function startController(cfg) {
         backoff = 5000;
       } catch (err) {
         console.error(`[C3] ${cfg.name} connect failed: ${err.message}`);
+        markOffline();
         backoff = Math.min(Math.max(backoff * 2, 5000), 60000); // 5s → 10s → … → 60s
         scheduleReconnect();
       }
@@ -531,7 +499,7 @@ function startController(cfg) {
   controller.stopAdapter = () => {
     stopped = true;
     if (timer) { clearTimeout(timer); timer = null; }
-    clearChurn();
+    status.stop();
     try { controller.disconnect(); } catch (_) {}
   };
 
