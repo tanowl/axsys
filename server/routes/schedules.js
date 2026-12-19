@@ -70,6 +70,7 @@ router.put('/:id', requireAuth, async (req, res) => {
     [name, description || null, color || 'indigo', JSON.stringify(days), req.params.id]
   );
   await audit(req, 'Edited schedule', name);
+  require('../lib/syncApply').requestSync('schedule changed');
   res.json({ ok: true });
   // Push the (possibly changed) timezone definition to the boards that grant
   // doors under this schedule, so the edit applies immediately instead of on

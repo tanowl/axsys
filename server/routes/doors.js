@@ -71,6 +71,7 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
      verify_mode || 'card', Number(apb_timeout) || 0, first_card_open ? 1 : 0, multi_card_open ? 1 : 0,
      req.params.id]);
   await audit(req, 'Edited door', name);
+  require('../lib/syncApply').requestSync('door changed');
   res.json({ ok: true });
   pushDoorOptions(req.params.id);
 });
@@ -78,6 +79,7 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
 router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
   await execute('DELETE FROM doors WHERE id=?', [req.params.id]);
   await audit(req, 'Deleted door', `id:${req.params.id}`);
+  require('../lib/syncApply').requestSync('door deleted');
   res.json({ ok: true });
 });
 

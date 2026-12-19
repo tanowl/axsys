@@ -239,25 +239,46 @@ async function applyDevice(dev, { mode = 'manual', max = null, only = null } = {
 
 // After a check: if this board is switched on for automatic sync and differs from AXSYS, apply.
 async function autoApplyIfEnabled(dev, rec) {
-  if (!rec || !rec.ok) return;
-  if (!(rec.n_missing + rec.n_extra + rec.n_mismatched)) return;
+  if (!rec || !rec.ok) return null;
+  if (!(rec.n_missing + rec.n_extra + rec.n_mismatched)) return null;
   const r = await query('SELECT sync_apply FROM devices WHERE id = ?', [dev.id]);
-  if (!r.length || !Number(r[0].sync_apply)) return;
+  if (!r.length || !Number(r[0].sync_apply)) return null;
   const out = await applyDevice(dev, { mode: 'auto' });
   if (out.applied || out.failed || out.error) console.log(`[SyncApply] ${dev.name}: applied ${out.applied}, failed ${out.failed}${out.error ? ' - ' + out.error : ''}`);
+  return out;
 }
 
-// Something in AXSYS changed (card added, edited, removed): bring the boards that sync automatically up to date.
+// Something in AXSYS changed (a card, its groups, a group's doors or schedule, a door, a schedule):
+// bring every board with automatic sync up to date. Requests within 5 s are combined. A board
+// that is busy (a check or sync already running) is tried again shortly, so no change is lost.
+// The stored online/offline status is not trusted here: the adapter answers for itself.
+const RETRY_MS = 15000;
+const MAX_TRIES = 8;
 let pending = null;
-function requestSync() {
+function requestSync(reason = 'change') {
   clearTimeout(pending);
-  pending = setTimeout(async () => {
-    try {
-      const devs = await query("SELECT id, name, ip, type FROM devices WHERE status = 'online' AND sync_apply = 1");
-      for (const d of devs) { const rec = await require('./syncMonitor').checkDevice(d); await autoApplyIfEnabled(d, rec); }
-    } catch (e) { console.error('[SyncApply] request failed:', e.message); }
-  }, 5000);
+  pending = setTimeout(() => runRequested(reason, 1).catch(e => console.error('[SyncApply] request failed:', e.message)), 5000);
   if (pending.unref) pending.unref();
 }
 
-module.exports = { planChanges, loadTzMap, learnMap, preview, applyDevice, autoApplyIfEnabled, requestSync };
+async function runRequested(reason, attempt, onlyIds = null) {
+  const { supports } = require('./boardTypes');
+  const devs = (await query('SELECT id, name, ip, type, sync_apply FROM devices ORDER BY name'))
+    .filter(d => supports(d.type, 'cards') && (!onlyIds || onlyIds.includes(d.id)));
+  const manual = devs.filter(d => !Number(d.sync_apply)).map(d => d.name);
+  if (manual.length && attempt === 1) console.log(`[SyncApply] ${reason}: auto sync is off for ${manual.join(', ')} - those boards change only after Board check > Apply`);
+  const busy = [];
+  for (const d of devs.filter(x => Number(x.sync_apply))) {
+    const rec = await require('./syncMonitor').checkDevice(d);
+    if (!rec) { busy.push(d.id); continue; }                       // a check is already running
+    const out = await autoApplyIfEnabled(d, rec);
+    if (out && /already running/.test(out.error || '')) busy.push(d.id);
+  }
+  if (busy.length) {
+    if (attempt >= MAX_TRIES) { console.error(`[SyncApply] ${reason}: gave up waiting for a busy board (ids ${busy.join(', ')}); the next scheduled check will catch up`); return; }
+    const t = setTimeout(() => runRequested(reason, attempt + 1, busy).catch(e => console.error('[SyncApply] retry failed:', e.message)), RETRY_MS);
+    if (t.unref) t.unref();
+  }
+}
+
+module.exports = { planChanges, loadTzMap, learnMap, preview, applyDevice, autoApplyIfEnabled, requestSync, runRequested };

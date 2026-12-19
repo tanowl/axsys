@@ -171,14 +171,14 @@ function tokenPassword(cred) {
 async function pushCard(personId, tokenId, cardNumber) {
   // Boards are brought up to date by the board-sync engine (lib/syncApply): it compares each board with AXSYS
   // and only writes for boards switched on for automatic sync, so nothing is pushed from here directly.
-  require('../lib/syncApply').requestSync();
+  require('../lib/syncApply').requestSync('card changed');
 }
 
 // Remove ONE token's card from every C3-400 board (idempotent). Pin is
 // per-card, so this deletes only this card's user + userauthorize rows — the
 // person's other cards are untouched. No delete-then-repush required.
 async function deleteCard(personId, tokenId, pinOverride) {
-  require('../lib/syncApply').requestSync();
+  require('../lib/syncApply').requestSync('card changed');
 }
 
 // Push all active tokens of a person to the board behind a given door
@@ -186,7 +186,7 @@ async function deleteCard(personId, tokenId, pinOverride) {
 // re-push carries every door the person currently holds on that board — not
 // just the newly granted one — otherwise the earlier doors would be wiped.
 async function pushTokensToDevice(personId, doorId) {
-  require('../lib/syncApply').requestSync();
+  require('../lib/syncApply').requestSync('card changed');
 }
 
 // ── GET /api/persons ──────────────────────────────────────────
@@ -880,7 +880,7 @@ router.put('/:id/tokens/:tid', requireAuth, async (req, res) => {
     });
     await audit(req, 'Edited token', `Token id:${req.params.tid}`);
     res.json({ ok: true });
-    if (String(prev.schedule_override_id || '') !== String(override || '')) require('../lib/syncApply').requestSync();
+    if (String(prev.schedule_override_id || '') !== String(override || '')) require('../lib/syncApply').requestSync('card changed');
 
     // Keep the boards' whitelist in step with the change.
     const newStatus = status || prev.status;
@@ -969,6 +969,7 @@ router.delete('/:id/access/:rid', requireAuth, async (req, res) => {
     await execute('DELETE FROM access_rules WHERE id=? AND person_id=?', [req.params.rid, req.params.id]);
     await audit(req, 'Removed access rule', `Rule id:${req.params.rid} from person id:${req.params.id}`);
     res.json({ ok: true });
+    require('../lib/syncApply').requestSync('access rule removed');
   } catch (err) {
     console.error('[Persons] DELETE /:id/access/:rid:', err);
     res.status(500).json({ error: 'Database error' });

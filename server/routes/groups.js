@@ -98,6 +98,7 @@ router.put('/:id', requireAuth, async (req, res) => {
   });
   await audit(req, 'Update group', name);
   res.json({ ok: true });
+  require('../lib/syncApply').requestSync('group changed');   // its doors / schedule apply to every card in it
 });
 
 // DELETE /api/groups/:id
@@ -106,6 +107,7 @@ router.delete('/:id', requireAuth, async (req, res) => {
   await execute('DELETE FROM access_groups WHERE id=?', [req.params.id]);
   await audit(req, 'Delete group', g?.name);
   res.json({ ok: true });
+  require('../lib/syncApply').requestSync('group deleted');
 });
 
 // POST /api/groups/:id/persons — add person to group
