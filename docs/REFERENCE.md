@@ -122,6 +122,8 @@ The API calls the driver over the internal compose network. Card swipes flow
 | Method | Path | Body | Description |
 |---|---|---|---|
 | POST | `/unlock` | `{ controllerSn, controllerIp, doorNumber, seconds }` | Open a door relay |
+| POST | `/door-mode` | `{ controllerSn, controllerIp, doorNumber, open, tz }` | Normally Open (`tz` 1), intraday (`tz` N) or secure (`open: false`) |
+| GET | `/door-mode` | `?controllerSn\|controllerIp&doorNumber=N` | Read a door's keep-open time zone back (`keep_open` null if the board did not answer) |
 | POST | `/user` | `{ controllerSn, controllerIp, pin, card, name?, startTime?, endTime?, doors?, timezones? }` | Add or edit a card: clears the pin's door rules, writes the user row, then one door rule per door |
 | POST | `/user/delete` | `{ controllerSn, controllerIp, pin }` | Remove a card and its door rules, then verify it is gone |
 | GET | `/user` | `?controllerIp=…&pin=N` | Read one user row back (read-only) |
@@ -129,6 +131,8 @@ The API calls the driver over the internal compose network. Card swipes flow
 | POST | `/door-options` | `{ controllerSn, controllerIp, doorNumber, options }` | Door options, merged onto a known-good baseline |
 | POST | `/board-options` | `{ controllerSn, controllerIp, options }` | Board options (`AntiPassback`, `InterLock`) |
 | GET | `/users` | `?controllerIp\|controllerSn` | Every card and door rule on the board (read-only; used by Board check) |
+| GET | `/timezones` | `?controllerIp\|controllerSn` | Every time zone stored on the board (read-only) |
+| POST | `/clear` | `{ controllerSn, controllerIp }` | Delete every card and door rule (event log kept) |
 | GET | `/history` | `?controllerIp\|controllerSn[&since=YYYY-MM-DD][&summary=1]` | Read the stored event log (read-only) |
 | POST | `/history/sync` | `{ controllerIp\|controllerSn, mode: 'new'\|'backfill' }` | Import stored events now |
 | GET | `/devices` | | Running controllers and their connection state |
@@ -234,6 +238,25 @@ cd client && npm install && npm run dev
 API_URL=http://localhost:8085 SMOKE_USERNAME=admin SMOKE_PASSWORD='<password>' npm --prefix server run smoke
 ```
 
+### How the code talks to controllers
+
+Three layers, so a new controller model touches as little as possible:
+
+| Layer | Where | What it does |
+|---|---|---|
+| Board types | `server/lib/boardTypes.js` | The one list of models (`C3-400`, `MQTT`, ...): family, door count and features (`cards`, `keepOpen`, `wipe`, `check`, ...). The web UI reads it from `GET /api/devices/types`; routes ask `supports(type, feature)` instead of comparing type names |
+| Drivers | `server/lib/drivers/` | `forDevice(dev)` returns the driver for the model's family (`zkteco.js`, `mqtt.js`) with methods such as `unlock`, `writeCard`, `readCards`, `wipe`. The only code that builds adapter requests |
+| Adapters | `adapters/<family>/` | Talk to the hardware. In the ZKTeco adapter, `controlServer.js` is the board-independent HTTP layer (board lookup, 404 / 503, read-only 423, `/devices`, `/health`) and `c3Routes.js` maps each endpoint onto the C3 protocol in `c3.js` |
+
+- **Another model of an existing family** (e.g. a new C3 variant): add it to `boardTypes.js`
+  and to the `devices.type` ENUM in `server/schema.sql` (a test checks they match).
+- **A new family**: also write `server/lib/drivers/<family>.js` with the methods its features
+  need, register it in `drivers/index.js`, and add an adapter: a route table for
+  `controlServer.js` and the protocol code.
+
+Route handlers can throw: `lib/asyncRouter.js` turns an error into
+`{ error: message }` with `err.status` (default 500).
+
 `tools/sdk-*.py` are Windows harnesses that drive ZKTeco's PullSDK so its traffic can be
 captured with Wireshark; they were used to work out the protocol and are not needed to run
 AXSYS.
@@ -245,9 +268,9 @@ axsys/
 ├── docker-compose.yml          the stack
 ├── docker-compose.backup.yml   nightly backup container
 ├── .env.example                settings template (copy to .env)
-├── server/                     Express API; schema.sql is canonical
+├── server/                     Express API; schema.sql is canonical; lib/boardTypes.js, lib/drivers/
 ├── client/                     React web UI (built into the API image)
-├── adapters/zkteco/            ZKTeco C3 driver
+├── adapters/zkteco/            ZKTeco C3 adapter (c3.js protocol, c3Routes.js, controlServer.js)
 ├── adapters/mqtt/              optional Tasmota/MQTT driver
 ├── sql/002_seed.sql            seed data (fresh volumes only)
 ├── tools/update-stack.sh       test / deploy / rollback updates
