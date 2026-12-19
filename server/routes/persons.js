@@ -1,5 +1,5 @@
 'use strict';
-const router = require('express').Router();
+const router = require('../lib/asyncRouter').asyncRouter();
 const { query, execute, transaction } = require('../db');
 const { requireAuth, requireAdmin }   = require('../middleware/auth');
 const { audit }                       = require('../middleware/audit');
@@ -346,11 +346,9 @@ router.get('/export', requireAuth, async (req, res) => {
 // GET /api/persons/next-uid?dept_id=N  (or ?prefix=XXX)
 // Next uid for a department prefix, e.g. EX1-032. Used by the New-person form.
 router.get('/next-uid', requireAuth, async (req, res) => {
-  try {
-    const uid = await nextUidForDepartment({ deptId: req.query.dept_id, prefix: req.query.prefix });
-    if (!uid) return res.status(400).json({ error: 'That department has no uid prefix set' });
-    res.json({ uid });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const uid = await nextUidForDepartment({ deptId: req.query.dept_id, prefix: req.query.prefix });
+  if (!uid) return res.status(400).json({ error: 'That department has no uid prefix set' });
+  res.json({ uid });
 });
 
 // POST /api/persons/import — bulk create / update personnel from CSV.

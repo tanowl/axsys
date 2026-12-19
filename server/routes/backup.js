@@ -1,5 +1,5 @@
 'use strict';
-const router = require('express').Router();
+const router = require('../lib/asyncRouter').asyncRouter();
 const fs = require('fs');
 const path = require('path');
 const { requireAuth, requireAdmin } = require('../middleware/auth');

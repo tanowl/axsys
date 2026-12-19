@@ -1,5 +1,5 @@
 'use strict';
-const router = require('express').Router();
+const router = require('../lib/asyncRouter').asyncRouter();
 const { query, execute } = require('../db');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
@@ -49,50 +49,45 @@ async function syncScheduleToBoards(schedule) {
 }
 
 router.get('/', requireAuth, async (req, res) => {
-  try { res.json(await query('SELECT * FROM schedules ORDER BY name')); }
-  catch (e) { res.status(500).json({ error: e.message }); }
+  res.json(await query('SELECT * FROM schedules ORDER BY name'));
 });
 
 router.post('/', requireAuth, async (req, res) => {
   const { name, description, color, days } = req.body;
   if (!name || !days) return res.status(400).json({ error: 'name and days required' });
-  try {
-    const r = await execute(
-      'INSERT INTO schedules (name, description, color, days) VALUES (?, ?, ?, ?)',
-      [name, description || null, color || 'indigo', JSON.stringify(days)]
-    );
-    await audit(req, 'Created schedule', name);
-    res.status(201).json({ id: Number(r.insertId) });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const r = await execute(
+    'INSERT INTO schedules (name, description, color, days) VALUES (?, ?, ?, ?)',
+    [name, description || null, color || 'indigo', JSON.stringify(days)]
+  );
+  await audit(req, 'Created schedule', name);
+  res.status(201).json({ id: Number(r.insertId) });
 });
 
 router.put('/:id', requireAuth, async (req, res) => {
   const { name, description, color, days } = req.body;
-  try {
-    await execute(
-      'UPDATE schedules SET name=?, description=?, color=?, days=?, updated_at=CURRENT_TIMESTAMP WHERE id=?',
-      [name, description || null, color || 'indigo', JSON.stringify(days), req.params.id]
-    );
-    await audit(req, 'Edited schedule', name);
-    res.json({ ok: true });
-    // Push the (possibly changed) timezone definition to the boards that grant
-    // doors under this schedule, so the edit applies immediately instead of on
-    // the next card push. Fire-and-forget: the sync must not fail the edit.
-    if (days) {
-      query('SELECT id, days FROM schedules WHERE id = ?', [req.params.id])
-        .then(rows => {
-          if (!rows.length) return;
-          return syncScheduleToBoards(rows[0]);
-        })
-        .then(result => {
-          if (result && result.failed && result.failed.length) {
-            console.warn(`[Schedules] Timezone sync for schedule ${req.params.id}: ${result.failed.length} board(s) failed`,
-              result.failed.map(f => `${f.name} (${f.reason})`).join(', '));
-          }
-        })
-        .catch(err => console.error(`[Schedules] Timezone sync failed for schedule ${req.params.id}:`, err.message));
-    }
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  await execute(
+    'UPDATE schedules SET name=?, description=?, color=?, days=?, updated_at=CURRENT_TIMESTAMP WHERE id=?',
+    [name, description || null, color || 'indigo', JSON.stringify(days), req.params.id]
+  );
+  await audit(req, 'Edited schedule', name);
+  res.json({ ok: true });
+  // Push the (possibly changed) timezone definition to the boards that grant
+  // doors under this schedule, so the edit applies immediately instead of on
+  // the next card push. Fire-and-forget: the sync must not fail the edit.
+  if (days) {
+    query('SELECT id, days FROM schedules WHERE id = ?', [req.params.id])
+      .then(rows => {
+        if (!rows.length) return;
+        return syncScheduleToBoards(rows[0]);
+      })
+      .then(result => {
+        if (result && result.failed && result.failed.length) {
+          console.warn(`[Schedules] Timezone sync for schedule ${req.params.id}: ${result.failed.length} board(s) failed`,
+            result.failed.map(f => `${f.name} (${f.reason})`).join(', '));
+        }
+      })
+      .catch(err => console.error(`[Schedules] Timezone sync failed for schedule ${req.params.id}:`, err.message));
+  }
 });
 
 // POST /api/schedules/:id/sync — push this schedule's timezone definition to
@@ -111,13 +106,11 @@ router.post('/:id/sync', requireAuth, requireAdmin, async (req, res) => {
 });
 
 router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const rows = await query('SELECT name FROM schedules WHERE id=?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Not found' });
-    await execute('DELETE FROM schedules WHERE id=?', [req.params.id]);
-    await audit(req, 'Deleted schedule', rows[0].name);
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const rows = await query('SELECT name FROM schedules WHERE id=?', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Not found' });
+  await execute('DELETE FROM schedules WHERE id=?', [req.params.id]);
+  await audit(req, 'Deleted schedule', rows[0].name);
+  res.json({ ok: true });
 });
 
 module.exports = router;

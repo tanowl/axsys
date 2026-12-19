@@ -1,5 +1,5 @@
 'use strict';
-const router  = require('express').Router();
+const router  = require('../lib/asyncRouter').asyncRouter();
 const bcrypt  = require('bcrypt');
 const jwt     = require('jsonwebtoken');
 const { query, execute } = require('../db');

@@ -1,5 +1,5 @@
 'use strict';
-const router = require('express').Router();
+const router = require('../lib/asyncRouter').asyncRouter();
 const { query, execute } = require('../db');
 const { requireAuth } = require('../middleware/auth');
 const { wallToUtcString, dayBoundsUtc, getSiteTz } = require('../lib/siteTime');
@@ -49,17 +49,15 @@ router.get('/', requireAuth, async (req, res) => {
   // Imported board-log rows are old events: keep them out of the live feed.
   if (after_id)  { where.push('id > ?');           params.push(Number(after_id) || 0); where.push('imported = 0'); }
 
-  try {
-    const total = await query(
-      `SELECT COUNT(*) AS cnt FROM events WHERE ${where.join(' AND ')}`,
-      params
-    );
-    const rows = await query(
-      `SELECT * FROM events WHERE ${where.join(' AND ')} ORDER BY ts DESC LIMIT ? OFFSET ?`,
-      [...params, lim, off]
-    );
-    res.json({ total: Number(total[0].cnt), rows });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const total = await query(
+    `SELECT COUNT(*) AS cnt FROM events WHERE ${where.join(' AND ')}`,
+    params
+  );
+  const rows = await query(
+    `SELECT * FROM events WHERE ${where.join(' AND ')} ORDER BY ts DESC LIMIT ? OFFSET ?`,
+    [...params, lim, off]
+  );
+  res.json({ total: Number(total[0].cnt), rows });
 });
 
 // POST /api/events  (internal – hardware adapters post events here)
@@ -67,49 +65,47 @@ router.post('/', requireAuth, async (req, res) => {
   const { event_type, door_id, door_name, person_id, person_name, person_uid,
           card_number, is_alarm, is_unknown, device_id, source_key } = req.body;
   if (!event_type) return res.status(400).json({ error: 'event_type required' });
+  // source_key (optional) is the board record's identity: a live swipe that a
+  // later stored-log import also contains is stored once.
+  const key = typeof source_key === 'string' && source_key && source_key.length <= 96 ? source_key : null;
+  const r = await execute(
+    `INSERT IGNORE INTO events (event_type, door_id, door_name, person_id, person_name, person_uid,
+     card_number, is_alarm, is_unknown, device_id, source_key) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    [event_type, door_id||null, door_name||null, person_id||null, person_name||null,
+     person_uid||null, card_number||null, is_alarm?1:0, is_unknown?1:0, device_id||null, key]
+  );
+  if (key && !r.affectedRows) return res.status(200).json({ duplicate: true });
+  const dropped = await dropDuplicates(Number(r.insertId), event_type);
+  const selfDropped = dropped.includes(Number(r.insertId));
+  const newEvent = {
+    id: Number(r.insertId), event_type, door_id, door_name,
+    person_id, person_name, person_uid, card_number,
+    is_alarm: is_alarm?1:0, is_unknown: is_unknown?1:0,
+    ts: new Date().toISOString(),
+  };
+  // Broadcast to WebSocket clients
   try {
-    // source_key (optional) is the board record's identity: a live swipe that a
-    // later stored-log import also contains is stored once.
-    const key = typeof source_key === 'string' && source_key && source_key.length <= 96 ? source_key : null;
-    const r = await execute(
-      `INSERT IGNORE INTO events (event_type, door_id, door_name, person_id, person_name, person_uid,
-       card_number, is_alarm, is_unknown, device_id, source_key) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-      [event_type, door_id||null, door_name||null, person_id||null, person_name||null,
-       person_uid||null, card_number||null, is_alarm?1:0, is_unknown?1:0, device_id||null, key]
+    const b = require('../broadcaster');
+    if (!selfDropped) b.broadcast({ type: 'event', event: newEvent });
+    // a grant can remove a denial the live monitor already shows
+    const gone = dropped.filter(x => x !== Number(r.insertId));
+    if (gone.length) b.broadcast({ type: 'events-removed', ids: gone });
+  } catch (_) {
+    // WebSocket broadcast is best-effort — never block event storage
+  }
+
+  // Keep the Dashboard's device status in sync with real controller state.
+  // The ZKTeco adapter posts System Online/Offline on connect/disconnect.
+  if (event_type === 'System Online' || event_type === 'System Offline') {
+    const status = event_type === 'System Online' ? 'online' : 'offline';
+    await execute(
+      'UPDATE devices SET status_since=IF(status<>?, UTC_TIMESTAMP(), status_since), status=?, updated_at=CURRENT_TIMESTAMP WHERE name=? OR ip=?',
+      [status, status, door_name || '', req.body.device_ip || null]
     );
-    if (key && !r.affectedRows) return res.status(200).json({ duplicate: true });
-    const dropped = await dropDuplicates(Number(r.insertId), event_type);
-    const selfDropped = dropped.includes(Number(r.insertId));
-    const newEvent = {
-      id: Number(r.insertId), event_type, door_id, door_name,
-      person_id, person_name, person_uid, card_number,
-      is_alarm: is_alarm?1:0, is_unknown: is_unknown?1:0,
-      ts: new Date().toISOString(),
-    };
-    // Broadcast to WebSocket clients
-    try {
-      const b = require('../broadcaster');
-      if (!selfDropped) b.broadcast({ type: 'event', event: newEvent });
-      // a grant can remove a denial the live monitor already shows
-      const gone = dropped.filter(x => x !== Number(r.insertId));
-      if (gone.length) b.broadcast({ type: 'events-removed', ids: gone });
-    } catch (_) {
-      // WebSocket broadcast is best-effort — never block event storage
-    }
+    if (status === 'online') { try { require('../lib/syncMonitor').checkSoon(door_name || ''); } catch (_) {} }
+  }
 
-    // Keep the Dashboard's device status in sync with real controller state.
-    // The ZKTeco adapter posts System Online/Offline on connect/disconnect.
-    if (event_type === 'System Online' || event_type === 'System Offline') {
-      const status = event_type === 'System Online' ? 'online' : 'offline';
-      await execute(
-        'UPDATE devices SET status_since=IF(status<>?, UTC_TIMESTAMP(), status_since), status=?, updated_at=CURRENT_TIMESTAMP WHERE name=? OR ip=?',
-        [status, status, door_name || '', req.body.device_ip || null]
-      );
-      if (status === 'online') { try { require('../lib/syncMonitor').checkSoon(door_name || ''); } catch (_) {} }
-    }
-
-    res.status(201).json({ id: Number(r.insertId) });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  res.status(201).json({ id: Number(r.insertId) });
 });
 
 // POST /api/events/import  { events: [{ event_type, ts:'YYYY-MM-DD HH:mm:ss', source_key, … }] }

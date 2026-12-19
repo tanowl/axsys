@@ -1,5 +1,5 @@
 'use strict';
-const router = require('express').Router();
+const router = require('../lib/asyncRouter').asyncRouter();
 const { query, execute } = require('../db');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
@@ -108,13 +108,11 @@ function isFullTimeSchedule(days) {
 
 // GET /api/settings — formats + parameters in one call (System screen).
 router.get('/', requireAuth, async (req, res) => {
-  try {
-    const formats    = await query('SELECT * FROM wiegand_formats ORDER BY bit_count, name');
-    const paramRows  = await query('SELECT setting_key, setting_value FROM app_settings ORDER BY setting_key');
-    const parameters = {};
-    for (const r of paramRows) parameters[r.setting_key] = r.setting_value;
-    res.json({ formats, parameters });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const formats    = await query('SELECT * FROM wiegand_formats ORDER BY bit_count, name');
+  const paramRows  = await query('SELECT setting_key, setting_value FROM app_settings ORDER BY setting_key');
+  const parameters = {};
+  for (const r of paramRows) parameters[r.setting_key] = r.setting_value;
+  res.json({ formats, parameters });
 });
 
 // POST /api/settings/formats — add a Wiegand format (admin)
@@ -145,46 +143,42 @@ router.post('/formats', requireAuth, requireAdmin, async (req, res) => {
 // PUT /api/settings/formats/:id — update a format (admin)
 router.put('/formats/:id', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  try {
-    const rows = await query('SELECT * FROM wiegand_formats WHERE id = ?', [id]);
-    if (!rows.length) return res.status(404).json({ error: 'Format not found' });
-    const old = rows[0];
+  const rows = await query('SELECT * FROM wiegand_formats WHERE id = ?', [id]);
+  if (!rows.length) return res.status(404).json({ error: 'Format not found' });
+  const old = rows[0];
 
-    const name          = req.body.name !== undefined ? String(req.body.name).trim() : old.name;
-    const bit_count     = req.body.bit_count     !== undefined ? Math.max(1, parseInt(req.body.bit_count, 10) || 1) : old.bit_count;
-    const facility_bits = req.body.facility_bits !== undefined ? Math.max(0, parseInt(req.body.facility_bits, 10) || 0) : old.facility_bits;
-    const is_default    = req.body.is_default !== undefined ? (req.body.is_default ? 1 : 0) : old.is_default;
-    const default_facility = req.body.default_facility !== undefined ? (req.body.default_facility || null) : old.default_facility;
-    if (facility_bits >= bit_count) {
-      return res.status(400).json({ error: 'facility_bits must be less than bit_count' });
-    }
-    const card_bits = bit_count - facility_bits;
+  const name          = req.body.name !== undefined ? String(req.body.name).trim() : old.name;
+  const bit_count     = req.body.bit_count     !== undefined ? Math.max(1, parseInt(req.body.bit_count, 10) || 1) : old.bit_count;
+  const facility_bits = req.body.facility_bits !== undefined ? Math.max(0, parseInt(req.body.facility_bits, 10) || 0) : old.facility_bits;
+  const is_default    = req.body.is_default !== undefined ? (req.body.is_default ? 1 : 0) : old.is_default;
+  const default_facility = req.body.default_facility !== undefined ? (req.body.default_facility || null) : old.default_facility;
+  if (facility_bits >= bit_count) {
+    return res.status(400).json({ error: 'facility_bits must be less than bit_count' });
+  }
+  const card_bits = bit_count - facility_bits;
 
-    await execute(
-      `UPDATE wiegand_formats SET name=?, bit_count=?, facility_bits=?, card_bits=?,
-       default_facility=?, is_default=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
-      [name, bit_count, facility_bits, card_bits, default_facility, is_default, id]
-    );
-    await audit(req, 'Updated Wiegand format', `${name} (id:${id})`);
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  await execute(
+    `UPDATE wiegand_formats SET name=?, bit_count=?, facility_bits=?, card_bits=?,
+     default_facility=?, is_default=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
+    [name, bit_count, facility_bits, card_bits, default_facility, is_default, id]
+  );
+  await audit(req, 'Updated Wiegand format', `${name} (id:${id})`);
+  res.json({ ok: true });
 });
 
 // DELETE /api/settings/formats/:id (admin) — refuse to remove the active/default format
 router.delete('/formats/:id', requireAuth, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  try {
-    const rows = await query('SELECT name, is_default FROM wiegand_formats WHERE id = ?', [id]);
-    if (!rows.length) return res.status(404).json({ error: 'Format not found' });
-    if (rows[0].is_default) return res.status(400).json({ error: 'Cannot delete the default format' });
+  const rows = await query('SELECT name, is_default FROM wiegand_formats WHERE id = ?', [id]);
+  if (!rows.length) return res.status(404).json({ error: 'Format not found' });
+  if (rows[0].is_default) return res.status(400).json({ error: 'Cannot delete the default format' });
 
-    const activeId = Number(await getParameter('wiegand_format_id', 0));
-    if (id === activeId) return res.status(400).json({ error: 'Cannot delete the active format — pick another active format first' });
+  const activeId = Number(await getParameter('wiegand_format_id', 0));
+  if (id === activeId) return res.status(400).json({ error: 'Cannot delete the active format — pick another active format first' });
 
-    await execute('DELETE FROM wiegand_formats WHERE id = ?', [id]);
-    await audit(req, 'Deleted Wiegand format', `${rows[0].name} (id:${id})`);
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  await execute('DELETE FROM wiegand_formats WHERE id = ?', [id]);
+  await audit(req, 'Deleted Wiegand format', `${rows[0].name} (id:${id})`);
+  res.json({ ok: true });
 });
 
 // PUT /api/settings/parameters — upsert app parameters (admin).
@@ -198,28 +192,26 @@ router.put('/parameters', requireAuth, requireAdmin, async (req, res) => {
     if (!known.includes(key)) return res.status(400).json({ error: `Unknown parameter: ${key}` });
   }
 
-  try {
-    for (const [key, value] of entries) {
-      if (key === 'duplicate_card_policy' && !['reject', 'allow'].includes(value)) {
-        return res.status(400).json({ error: 'duplicate_card_policy must be "reject" or "allow"' });
-      }
-      if (key === 'site_timezone') {
-        if (!require('../lib/siteTime').isValidTz(value)) return res.status(400).json({ error: 'site_timezone must be an IANA timezone such as Australia/Sydney' });
-      }
-      if (key === 'wiegand_format_id') {
-        const fmt = await query('SELECT id FROM wiegand_formats WHERE id = ?', [Number(value) || 0]);
-        if (!fmt.length) return res.status(400).json({ error: 'wiegand_format_id does not match any format' });
-      }
-      await execute(
-        `INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-        [key, String(value)]
-      );
-      await audit(req, 'Updated parameter', `${key} = ${value}`);
+  for (const [key, value] of entries) {
+    if (key === 'duplicate_card_policy' && !['reject', 'allow'].includes(value)) {
+      return res.status(400).json({ error: 'duplicate_card_policy must be "reject" or "allow"' });
     }
-    require('../lib/siteTime').clearSiteTzCache();
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+    if (key === 'site_timezone') {
+      if (!require('../lib/siteTime').isValidTz(value)) return res.status(400).json({ error: 'site_timezone must be an IANA timezone such as Australia/Sydney' });
+    }
+    if (key === 'wiegand_format_id') {
+      const fmt = await query('SELECT id FROM wiegand_formats WHERE id = ?', [Number(value) || 0]);
+      if (!fmt.length) return res.status(400).json({ error: 'wiegand_format_id does not match any format' });
+    }
+    await execute(
+      `INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+      [key, String(value)]
+    );
+    await audit(req, 'Updated parameter', `${key} = ${value}`);
+  }
+  require('../lib/siteTime').clearSiteTzCache();
+  res.json({ ok: true });
 });
 
 module.exports = router;

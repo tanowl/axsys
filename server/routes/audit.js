@@ -1,5 +1,5 @@
 'use strict';
-const router = require('express').Router();
+const router = require('../lib/asyncRouter').asyncRouter();
 const { query } = require('../db');
 const { requireAuth } = require('../middleware/auth');
 
@@ -13,14 +13,12 @@ router.get('/', requireAuth, async (req, res) => {
   if (username) { where.push('username = ?'); params.push(username); }
   if (from)     { where.push('ts >= ?');      params.push(from); }
   if (to)       { where.push('ts <= ?');      params.push(to + ' 23:59:59'); }
-  try {
-    const total = await query(`SELECT COUNT(*) AS cnt FROM audit_log WHERE ${where.join(' AND ')}`, params);
-    const rows  = await query(
-      `SELECT * FROM audit_log WHERE ${where.join(' AND ')} ORDER BY ts DESC LIMIT ? OFFSET ?`,
-      [...params, lim, off]
-    );
-    res.json({ total: Number(total[0].cnt), rows });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const total = await query(`SELECT COUNT(*) AS cnt FROM audit_log WHERE ${where.join(' AND ')}`, params);
+  const rows  = await query(
+    `SELECT * FROM audit_log WHERE ${where.join(' AND ')} ORDER BY ts DESC LIMIT ? OFFSET ?`,
+    [...params, lim, off]
+  );
+  res.json({ total: Number(total[0].cnt), rows });
 });
 
 module.exports = router;

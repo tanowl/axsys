@@ -1,5 +1,5 @@
 'use strict';
-const router = require('express').Router();
+const router = require('../lib/asyncRouter').asyncRouter();
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const { query, execute } = require('../db');
@@ -7,12 +7,10 @@ const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
 
 router.get('/', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    // System accounts (e.g. `adapter`, used by the hardware adapters) are
-    // machine identities managed from .env — they must not appear in the
-    // human-facing user list.
-    res.json(await query('SELECT id, username, full_name, email, role, active, created_at FROM sys_users WHERE is_system = 0 ORDER BY username'));
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  // System accounts (e.g. `adapter`, used by the hardware adapters) are
+  // machine identities managed from .env — they must not appear in the
+  // human-facing user list.
+  res.json(await query('SELECT id, username, full_name, email, role, active, created_at FROM sys_users WHERE is_system = 0 ORDER BY username'));
 });
 
 router.post('/', requireAuth, requireAdmin, async (req, res) => {
@@ -35,75 +33,67 @@ router.post('/', requireAuth, requireAdmin, async (req, res) => {
 
 router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
   const { full_name, role, password, email } = req.body;
-  try {
-    const rows = await query('SELECT is_system FROM sys_users WHERE id=?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'User not found' });
-    if (rows[0].is_system) return res.status(403).json({ error: 'System accounts are managed from .env and cannot be edited here' });
-    if (password) {
-      const hash = await bcrypt.hash(password, 10);
-      await execute('UPDATE sys_users SET full_name=?, role=?, email=?, password=?, updated_at=CURRENT_TIMESTAMP WHERE id=?',
-        [full_name, role, email || null, hash, req.params.id]);
-    } else {
-      await execute('UPDATE sys_users SET full_name=?, role=?, email=?, updated_at=CURRENT_TIMESTAMP WHERE id=?',
-        [full_name, role, email || null, req.params.id]);
-    }
-    await audit(req, 'Update user', `id:${req.params.id}`);
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const rows = await query('SELECT is_system FROM sys_users WHERE id=?', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'User not found' });
+  if (rows[0].is_system) return res.status(403).json({ error: 'System accounts are managed from .env and cannot be edited here' });
+  if (password) {
+    const hash = await bcrypt.hash(password, 10);
+    await execute('UPDATE sys_users SET full_name=?, role=?, email=?, password=?, updated_at=CURRENT_TIMESTAMP WHERE id=?',
+      [full_name, role, email || null, hash, req.params.id]);
+  } else {
+    await execute('UPDATE sys_users SET full_name=?, role=?, email=?, updated_at=CURRENT_TIMESTAMP WHERE id=?',
+      [full_name, role, email || null, req.params.id]);
+  }
+  await audit(req, 'Update user', `id:${req.params.id}`);
+  res.json({ ok: true });
 });
 
 router.put('/:id/password', requireAuth, requireAdmin, async (req, res) => {
   const { password } = req.body;
   if (!password || password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
-  try {
-    const rows = await query('SELECT is_system FROM sys_users WHERE id=?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'User not found' });
-    if (rows[0].is_system) return res.status(403).json({ error: 'System accounts are managed from .env and cannot be edited here' });
-    const hash = await bcrypt.hash(password, 10);
-    await execute('UPDATE sys_users SET password=?, updated_at=CURRENT_TIMESTAMP WHERE id=?', [hash, req.params.id]);
-    await audit(req, 'Changed password', `user id:${req.params.id}`);
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const rows = await query('SELECT is_system FROM sys_users WHERE id=?', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'User not found' });
+  if (rows[0].is_system) return res.status(403).json({ error: 'System accounts are managed from .env and cannot be edited here' });
+  const hash = await bcrypt.hash(password, 10);
+  await execute('UPDATE sys_users SET password=?, updated_at=CURRENT_TIMESTAMP WHERE id=?', [hash, req.params.id]);
+  await audit(req, 'Changed password', `user id:${req.params.id}`);
+  res.json({ ok: true });
 });
 
 // POST /api/users/:id/reset-code  (admin) — issue a one-time password reset
 // code the user redeems on the login screen. The raw code is returned once
 // and shown to the admin; only its SHA-256 is stored.
 router.post('/:id/reset-code', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const rows = await query('SELECT id, username, is_system FROM sys_users WHERE id = ?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'User not found' });
-    if (rows[0].is_system) return res.status(403).json({ error: 'System accounts are managed from .env and cannot be edited here' });
-    const user = rows[0];
+  const rows = await query('SELECT id, username, is_system FROM sys_users WHERE id = ?', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'User not found' });
+  if (rows[0].is_system) return res.status(403).json({ error: 'System accounts are managed from .env and cannot be edited here' });
+  const user = rows[0];
 
-    // 8 chars from an unambiguous alphabet (no 0/O/1/I/L)
-    const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    const code = Array.from({ length: 8 }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
+  // 8 chars from an unambiguous alphabet (no 0/O/1/I/L)
+  const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const code = Array.from({ length: 8 }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
 
-    const ttlMin  = parseInt(process.env.RESET_CODE_TTL_MINUTES || '30', 10);
-    const expires = new Date(Date.now() + ttlMin * 60 * 1000);
-    const codeHash = crypto.createHash('sha256').update(code).digest('hex');
+  const ttlMin  = parseInt(process.env.RESET_CODE_TTL_MINUTES || '30', 10);
+  const expires = new Date(Date.now() + ttlMin * 60 * 1000);
+  const codeHash = crypto.createHash('sha256').update(code).digest('hex');
 
-    // Any previously issued, still-unused codes for this user become invalid.
-    await execute('UPDATE password_resets SET used=1, used_at=CURRENT_TIMESTAMP WHERE user_id=? AND used=0', [user.id]);
-    await execute(
-      'INSERT INTO password_resets (user_id, code_hash, expires_at, created_by) VALUES (?, ?, ?, ?)',
-      [user.id, codeHash, expires, req.user.id]
-    );
-    await audit(req, 'Generated password reset code', `${user.username} (expires ${expires.toISOString()})`);
-    res.json({ code, expires_at: expires.toISOString() });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  // Any previously issued, still-unused codes for this user become invalid.
+  await execute('UPDATE password_resets SET used=1, used_at=CURRENT_TIMESTAMP WHERE user_id=? AND used=0', [user.id]);
+  await execute(
+    'INSERT INTO password_resets (user_id, code_hash, expires_at, created_by) VALUES (?, ?, ?, ?)',
+    [user.id, codeHash, expires, req.user.id]
+  );
+  await audit(req, 'Generated password reset code', `${user.username} (expires ${expires.toISOString()})`);
+  res.json({ code, expires_at: expires.toISOString() });
 });
 
 router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const rows = await query('SELECT username, is_system FROM sys_users WHERE id=?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Not found' });
-    if (rows[0].is_system) return res.status(403).json({ error: 'System accounts cannot be deleted — remove them via .env/bootstrap' });
-    await execute('DELETE FROM sys_users WHERE id=?', [req.params.id]);
-    await audit(req, 'Deleted system user', rows[0].username);
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const rows = await query('SELECT username, is_system FROM sys_users WHERE id=?', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Not found' });
+  if (rows[0].is_system) return res.status(403).json({ error: 'System accounts cannot be deleted — remove them via .env/bootstrap' });
+  await execute('DELETE FROM sys_users WHERE id=?', [req.params.id]);
+  await audit(req, 'Deleted system user', rows[0].username);
+  res.json({ ok: true });
 });
 
 module.exports = router;

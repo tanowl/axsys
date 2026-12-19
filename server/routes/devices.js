@@ -1,5 +1,5 @@
 'use strict';
-const router = require('express').Router();
+const router = require('../lib/asyncRouter').asyncRouter();
 const { query, execute } = require('../db');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
@@ -114,64 +114,58 @@ async function pushBoardOptions(deviceId) {
 
 // GET /api/devices/alerts — controllers that have been offline longer than OFFLINE_ALERT_MINUTES.
 router.get('/alerts', requireAuth, async (req, res) => {
-  try { res.json(await require('../lib/offlineAlert').longOffline()); } catch (e) { res.status(500).json({ error: e.message }); }
+  res.json(await require('../lib/offlineAlert').longOffline());
 });
 
 // GET /api/devices/types — the controller models AXSYS knows and what each can do (lib/boardTypes).
 router.get('/types', requireAuth, (req, res) => res.json(boardTypes.publicList()));
 
 router.get('/', requireAuth, async (req, res) => {
-  try {
-    const rows = await query(`
-      SELECT d.*, wf.name AS wiegand_format_name,
-             s.checked_at AS sync_checked_at, s.ok AS sync_ok, s.error AS sync_error, s.read_complete AS sync_complete,
-             s.board_cards AS sync_board_cards, s.axsys_cards AS sync_axsys_cards,
-             s.n_missing AS sync_missing, s.n_extra AS sync_extra, s.n_mismatched AS sync_mismatched, s.n_idle AS sync_idle
-      FROM devices d
-      LEFT JOIN wiegand_formats wf ON wf.id = d.wiegand_format_id
-      LEFT JOIN device_sync s ON s.device_id = d.id
-      ORDER BY d.name`);
-    const isAdapter = req.user && req.user.username === 'adapter';
-    res.json(rows.map(r => normalizeDevice(r, isAdapter)));
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const rows = await query(`
+    SELECT d.*, wf.name AS wiegand_format_name,
+           s.checked_at AS sync_checked_at, s.ok AS sync_ok, s.error AS sync_error, s.read_complete AS sync_complete,
+           s.board_cards AS sync_board_cards, s.axsys_cards AS sync_axsys_cards,
+           s.n_missing AS sync_missing, s.n_extra AS sync_extra, s.n_mismatched AS sync_mismatched, s.n_idle AS sync_idle
+    FROM devices d
+    LEFT JOIN wiegand_formats wf ON wf.id = d.wiegand_format_id
+    LEFT JOIN device_sync s ON s.device_id = d.id
+    ORDER BY d.name`);
+  const isAdapter = req.user && req.user.username === 'adapter';
+  res.json(rows.map(r => normalizeDevice(r, isAdapter)));
 });
 
 // GET /api/devices/sync-map — every door that uses an hours-limited AXSYS schedule, and the board's own schedule number
 // chosen for it (null = not chosen yet, so cards on that schedule are left alone by board sync).
 router.get('/sync-map', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const { isFullTimeSchedule } = require('./settings');
-    const rows = await query(
-      `SELECT DISTINCT d.id AS door_id, d.door_number, d.name AS door_name, dev.id AS device_id, dev.name AS board, dev.type,
-              g.schedule_id, s.name AS schedule_name, s.days, m.board_tz_id
-         FROM access_group_doors gd
-         JOIN access_groups g ON g.id = gd.group_id
-         JOIN doors d ON d.id = gd.door_id
-         JOIN devices dev ON dev.id = d.device_id
-         JOIN schedules s ON s.id = g.schedule_id
-         LEFT JOIN door_schedule_tz m ON m.door_id = d.id AND m.schedule_id = g.schedule_id
-        ORDER BY dev.name, d.door_number, s.name`);
-    res.json(rows.filter(r => isZkType(r.type) && !/spare/i.test(r.door_name || '') && !isFullTimeSchedule(r.days))
-      .map(r => ({ door_id: r.door_id, door_name: r.door_name, board: r.board, schedule_id: r.schedule_id,
-                   schedule_name: r.schedule_name, days: r.days, board_tz_id: r.board_tz_id == null ? null : Number(r.board_tz_id) })));
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const { isFullTimeSchedule } = require('./settings');
+  const rows = await query(
+    `SELECT DISTINCT d.id AS door_id, d.door_number, d.name AS door_name, dev.id AS device_id, dev.name AS board, dev.type,
+            g.schedule_id, s.name AS schedule_name, s.days, m.board_tz_id
+       FROM access_group_doors gd
+       JOIN access_groups g ON g.id = gd.group_id
+       JOIN doors d ON d.id = gd.door_id
+       JOIN devices dev ON dev.id = d.device_id
+       JOIN schedules s ON s.id = g.schedule_id
+       LEFT JOIN door_schedule_tz m ON m.door_id = d.id AND m.schedule_id = g.schedule_id
+      ORDER BY dev.name, d.door_number, s.name`);
+  res.json(rows.filter(r => isZkType(r.type) && !/spare/i.test(r.door_name || '') && !isFullTimeSchedule(r.days))
+    .map(r => ({ door_id: r.door_id, door_name: r.door_name, board: r.board, schedule_id: r.schedule_id,
+                 schedule_name: r.schedule_name, days: r.days, board_tz_id: r.board_tz_id == null ? null : Number(r.board_tz_id) })));
 });
 
 // PUT /api/devices/sync-map — body { map: { "<door id>:<schedule id>": number | '' } }
 router.put('/sync-map', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const m = (req.body && req.body.map) || {};
-    for (const [key, tz] of Object.entries(m)) {
-      const [doorId, schedId] = key.split(':').map(Number);
-      if (!doorId || !schedId) continue;
-      if (tz === '' || tz == null) { await execute('DELETE FROM door_schedule_tz WHERE door_id = ? AND schedule_id = ?', [doorId, schedId]); continue; }
-      const n = Number(tz);
-      if (!Number.isInteger(n) || n < 2 || n > 50) return res.status(400).json({ error: `Schedule number ${tz} is not valid (use a number from 2 to 50)` });
-      await execute('REPLACE INTO door_schedule_tz (door_id, schedule_id, board_tz_id) VALUES (?, ?, ?)', [doorId, schedId, n]);
-    }
-    await audit(req, 'Board sync', 'Schedules on doors changed');
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const m = (req.body && req.body.map) || {};
+  for (const [key, tz] of Object.entries(m)) {
+    const [doorId, schedId] = key.split(':').map(Number);
+    if (!doorId || !schedId) continue;
+    if (tz === '' || tz == null) { await execute('DELETE FROM door_schedule_tz WHERE door_id = ? AND schedule_id = ?', [doorId, schedId]); continue; }
+    const n = Number(tz);
+    if (!Number.isInteger(n) || n < 2 || n > 50) return res.status(400).json({ error: `Schedule number ${tz} is not valid (use a number from 2 to 50)` });
+    await execute('REPLACE INTO door_schedule_tz (door_id, schedule_id, board_tz_id) VALUES (?, ?, ?)', [doorId, schedId, n]);
+  }
+  await audit(req, 'Board sync', 'Schedules on doors changed');
+  res.json({ ok: true });
 });
 
 router.post('/', requireAuth, requireAdmin, async (req, res) => {
@@ -181,94 +175,88 @@ router.post('/', requireAuth, requireAdmin, async (req, res) => {
   const checked = checkType(type || boardTypes.DEFAULT_TYPE);
   if (checked.error) return res.status(400).json({ error: checked.error });
   const devType = checked.type;
-  try {
-    // Set to current default: a new device without an explicit format inherits
-    // the system's active Wiegand format.
-    const explicit = req.body.wiegand_format_id != null
-      ? req.body.wiegand_format_id
-      : (Number(await getParameter('wiegand_format_id', 0)) || null);
-    const formatId = await validFormatId(explicit);
-    const params = parseParams(req.body);
-    const r = await execute(
-      'INSERT INTO devices (name, ip, type, door_count, serial_number, password, anti_passback, interlock, wiegand_format_id, wiegand_params) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [name, ip, devType, door_count || boardTypes.boardType(devType).doors, serial, encryptSecret(password),
-       anti_passback ? 1 : 0, interlock ? 1 : 0, formatId,
-       Object.keys(params).length ? JSON.stringify(params) : null]
-    );
-    const deviceId = Number(r.insertId);
+  // Set to current default: a new device without an explicit format inherits
+  // the system's active Wiegand format.
+  const explicit = req.body.wiegand_format_id != null
+    ? req.body.wiegand_format_id
+    : (Number(await getParameter('wiegand_format_id', 0)) || null);
+  const formatId = await validFormatId(explicit);
+  const params = parseParams(req.body);
+  const r = await execute(
+    'INSERT INTO devices (name, ip, type, door_count, serial_number, password, anti_passback, interlock, wiegand_format_id, wiegand_params) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [name, ip, devType, door_count || boardTypes.boardType(devType).doors, serial, encryptSecret(password),
+     anti_passback ? 1 : 0, interlock ? 1 : 0, formatId,
+     Object.keys(params).length ? JSON.stringify(params) : null]
+  );
+  const deviceId = Number(r.insertId);
 
-    // ZKBio's "Clear Data in the Device when Adding": wipe the board's user
-    // table (event records are kept) at add time. Only ZKTeco controllers
-    // support it, and the board must already be in the adapter's CONTROLLERS
-    // list and reachable — otherwise the add is rolled back so a device can
-    // never exist in a half-cleared state.
-    let cleared = null;
-    if (clear && boardTypes.supports(devType, 'wipe')) {
-      try {
-        const result = await forDevice({ name, ip, type: devType }).wipe();
-        if (result.status === 200) {
-          cleared = (result.body && result.body.cleared != null) ? result.body.cleared : 0;
-        } else {
-          await execute('DELETE FROM devices WHERE id=?', [deviceId]);
-          const msg = errorOf(result);
-          return res.status(result.status).json({ error: `Clear data failed on ${name}: ${msg}` });
-        }
-      } catch (e) {
+  // ZKBio's "Clear Data in the Device when Adding": wipe the board's user
+  // table (event records are kept) at add time. Only ZKTeco controllers
+  // support it, and the board must already be in the adapter's CONTROLLERS
+  // list and reachable — otherwise the add is rolled back so a device can
+  // never exist in a half-cleared state.
+  let cleared = null;
+  if (clear && boardTypes.supports(devType, 'wipe')) {
+    try {
+      const result = await forDevice({ name, ip, type: devType }).wipe();
+      if (result.status === 200) {
+        cleared = (result.body && result.body.cleared != null) ? result.body.cleared : 0;
+      } else {
         await execute('DELETE FROM devices WHERE id=?', [deviceId]);
-        return res.status(503).json({ error: `Clear data failed on ${name}: adapter unavailable (${e.message})` });
+        const msg = errorOf(result);
+        return res.status(result.status).json({ error: `Clear data failed on ${name}: ${msg}` });
       }
+    } catch (e) {
+      await execute('DELETE FROM devices WHERE id=?', [deviceId]);
+      return res.status(503).json({ error: `Clear data failed on ${name}: adapter unavailable (${e.message})` });
     }
-    await audit(req, 'Added device', `${name} (${ip})${cleared != null ? ` — cleared ${cleared} user(s)` : ''}`);
-    res.status(201).json({ id: deviceId, cleared });
-  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  }
+  await audit(req, 'Added device', `${name} (${ip})${cleared != null ? ` — cleared ${cleared} user(s)` : ''}`);
+  res.status(201).json({ id: deviceId, cleared });
 });
 
 router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
   const { name, ip, type, door_count, status, password, clear_password, anti_passback, interlock } = req.body;
-  try {
-    const formatId = await validFormatId(req.body.wiegand_format_id ?? null);
-    const params = parseParams(req.body);
-    // Board password semantics: blank = keep the stored value (so the UI can
-    // leave the field empty), clear_password = remove the override (inherit
-    // the site-wide ZK_PASSWORD default).
-    const rows = await query('SELECT password, serial_number, type FROM devices WHERE id=?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
-    const checked = checkType(type, rows[0].type);
-    if (checked.error) return res.status(400).json({ error: checked.error });
-    // A request that does not mention serial_number leaves the stored one alone.
-    const serial = req.body.serial_number === undefined ? rows[0].serial_number : cleanSerial(req.body.serial_number);
-    const keepExisting = (password == null || password === '') && !clear_password;
-    const newPassword = keepExisting ? rows[0].password : (clear_password ? null : encryptSecret(password));
-    await execute(
-      `UPDATE devices SET name=?, ip=?, type=?, door_count=?, status=?, serial_number=?, password=?,
-       anti_passback=?, interlock=?, wiegand_format_id=?, wiegand_params=?,
-       updated_at=CURRENT_TIMESTAMP WHERE id=?`,
-      [name, ip, checked.type, door_count, status || 'offline', serial, newPassword,
-       anti_passback ? 1 : 0, interlock ? 1 : 0, formatId,
-       Object.keys(params).length ? JSON.stringify(params) : null, req.params.id]
-    );
-    await audit(req, 'Edited device', name);
-    res.json({ ok: true });
-    pushBoardOptions(req.params.id);
-  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  const formatId = await validFormatId(req.body.wiegand_format_id ?? null);
+  const params = parseParams(req.body);
+  // Board password semantics: blank = keep the stored value (so the UI can
+  // leave the field empty), clear_password = remove the override (inherit
+  // the site-wide ZK_PASSWORD default).
+  const rows = await query('SELECT password, serial_number, type FROM devices WHERE id=?', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Device not found' });
+  const checked = checkType(type, rows[0].type);
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  // A request that does not mention serial_number leaves the stored one alone.
+  const serial = req.body.serial_number === undefined ? rows[0].serial_number : cleanSerial(req.body.serial_number);
+  const keepExisting = (password == null || password === '') && !clear_password;
+  const newPassword = keepExisting ? rows[0].password : (clear_password ? null : encryptSecret(password));
+  await execute(
+    `UPDATE devices SET name=?, ip=?, type=?, door_count=?, status=?, serial_number=?, password=?,
+     anti_passback=?, interlock=?, wiegand_format_id=?, wiegand_params=?,
+     updated_at=CURRENT_TIMESTAMP WHERE id=?`,
+    [name, ip, checked.type, door_count, status || 'offline', serial, newPassword,
+     anti_passback ? 1 : 0, interlock ? 1 : 0, formatId,
+     Object.keys(params).length ? JSON.stringify(params) : null, req.params.id]
+  );
+  await audit(req, 'Edited device', name);
+  res.json({ ok: true });
+  pushBoardOptions(req.params.id);
 });
 
 // GET /api/devices/:id/delete-preview — what deleting this device removes from AXSYS (read-only).
 router.get('/:id/delete-preview', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const id = Number(req.params.id);
-    const rows = await query('SELECT name, ip FROM devices WHERE id=?', [id]);
-    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
-    const n = async sql => Number((await query(sql, [id]))[0].n) || 0;
-    res.json({
-      name: rows[0].name, ip: rows[0].ip,
-      doors:       await n('SELECT COUNT(*) n FROM doors WHERE device_id=?'),
-      readers:     await n('SELECT COUNT(*) n FROM readers r LEFT JOIN doors d ON d.id=r.door_id WHERE r.device_id=? OR d.device_id=' + id),
-      groupLinks:  await n('SELECT COUNT(*) n FROM access_group_doors agd JOIN doors d ON d.id=agd.door_id WHERE d.device_id=?'),
-      accessRules: await n('SELECT COUNT(*) n FROM access_rules ar JOIN doors d ON d.id=ar.door_id WHERE d.device_id=?'),
-      events:      await n('SELECT COUNT(*) n FROM events e WHERE e.device_id=? OR e.door_id IN (SELECT id FROM doors WHERE device_id=' + id + ')'),
-    });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const id = Number(req.params.id);
+  const rows = await query('SELECT name, ip FROM devices WHERE id=?', [id]);
+  if (!rows.length) return res.status(404).json({ error: 'Device not found' });
+  const n = async sql => Number((await query(sql, [id]))[0].n) || 0;
+  res.json({
+    name: rows[0].name, ip: rows[0].ip,
+    doors:       await n('SELECT COUNT(*) n FROM doors WHERE device_id=?'),
+    readers:     await n('SELECT COUNT(*) n FROM readers r LEFT JOIN doors d ON d.id=r.door_id WHERE r.device_id=? OR d.device_id=' + id),
+    groupLinks:  await n('SELECT COUNT(*) n FROM access_group_doors agd JOIN doors d ON d.id=agd.door_id WHERE d.device_id=?'),
+    accessRules: await n('SELECT COUNT(*) n FROM access_rules ar JOIN doors d ON d.id=ar.door_id WHERE d.device_id=?'),
+    events:      await n('SELECT COUNT(*) n FROM events e WHERE e.device_id=? OR e.door_id IN (SELECT id FROM doors WHERE device_id=' + id + ')'),
+  });
 });
 
 // DELETE /api/devices/:id?confirm=<exact device name> — removes the device and, through the
@@ -276,16 +264,14 @@ router.get('/:id/delete-preview', requireAuth, requireAdmin, async (req, res) =>
 // kept (unlinked). The board itself is not touched. The exact name is required so a stray click
 // or a script can't delete a device by accident.
 router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const rows = await query('SELECT name, ip FROM devices WHERE id=?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
-    if (String(req.query.confirm ?? '') !== rows[0].name) {
-      return res.status(400).json({ error: `To delete this device, confirm with its exact name ("${rows[0].name}")` });
-    }
-    await execute('DELETE FROM devices WHERE id=?', [req.params.id]);
-    await audit(req, 'Deleted device', `${rows[0].name} (${rows[0].ip}) id:${req.params.id}`);
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const rows = await query('SELECT name, ip FROM devices WHERE id=?', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'Device not found' });
+  if (String(req.query.confirm ?? '') !== rows[0].name) {
+    return res.status(400).json({ error: `To delete this device, confirm with its exact name ("${rows[0].name}")` });
+  }
+  await execute('DELETE FROM devices WHERE id=?', [req.params.id]);
+  await audit(req, 'Deleted device', `${rows[0].name} (${rows[0].ip}) id:${req.params.id}`);
+  res.json({ ok: true });
 });
 
 // POST /api/devices/:id/clear — wipe a board's card data (except the event
@@ -383,23 +369,19 @@ router.get('/:id/check', requireAuth, requireAdmin, async (req, res) => {
 
 // GET /api/devices/:id/sync — what the last comparison found (read-only).
 router.get('/:id/sync', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const r = await query('SELECT * FROM device_sync WHERE device_id = ?', [req.params.id]);
-    if (!r.length) return res.json({ checked: false });
-    const row = r[0];
-    let details = {}; try { details = JSON.parse(row.details || '{}'); } catch (_) {}
-    res.json({ checked: true, ...row, details: undefined, ...details });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const r = await query('SELECT * FROM device_sync WHERE device_id = ?', [req.params.id]);
+  if (!r.length) return res.json({ checked: false });
+  const row = r[0];
+  let details = {}; try { details = JSON.parse(row.details || '{}'); } catch (_) {}
+  res.json({ checked: true, ...row, details: undefined, ...details });
 });
 
 // POST /api/devices/:id/sync/check — compare this board with AXSYS now (read-only).
 router.post('/:id/sync/check', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    const dev = await boardFor(req, res, 'check', 'Board check');
-    if (!dev) return;
-    const rec = await require('../lib/syncMonitor').checkDevice(dev);
-    res.json({ ok: !!(rec && rec.ok), error: rec ? rec.error : 'A check is already running' });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const dev = await boardFor(req, res, 'check', 'Board check');
+  if (!dev) return;
+  const rec = await require('../lib/syncMonitor').checkDevice(dev);
+  res.json({ ok: !!(rec && rec.ok), error: rec ? rec.error : 'A check is already running' });
 });
 
 // GET /api/devices/:id/sync/plan — what AXSYS would change on this board (nothing is written).

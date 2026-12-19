@@ -1,5 +1,5 @@
 'use strict';
-const router = require('express').Router();
+const router = require('../lib/asyncRouter').asyncRouter();
 const { query, execute } = require('../db');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
@@ -39,54 +39,46 @@ async function pushDoorOptions(doorId) {
 }
 
 router.get('/', requireAuth, async (req, res) => {
-  try {
-    res.json(await query(
-      `SELECT d.*, dev.name AS device_name, dev.ip AS device_ip
-       FROM doors d LEFT JOIN devices dev ON dev.id = d.device_id ORDER BY d.name`
-    ));
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  res.json(await query(
+    `SELECT d.*, dev.name AS device_name, dev.ip AS device_ip
+     FROM doors d LEFT JOIN devices dev ON dev.id = d.device_id ORDER BY d.name`
+  ));
 });
 
 router.post('/', requireAuth, requireAdmin, async (req, res) => {
   const { name, device_id, door_number, authorize_door_id, keep_open,
           verify_mode, apb_timeout, first_card_open, multi_card_open } = req.body;
   if (!name || !device_id) return res.status(400).json({ error: 'name and device_id required' });
-  try {
-    const r = await execute(
-      `INSERT INTO doors (name, device_id, door_number, authorize_door_id, keep_open,
-                          verify_mode, apb_timeout, first_card_open, multi_card_open)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [name, device_id, door_number || 1, authorize_door_id || null, keep_open ? 1 : 0,
-       verify_mode || 'card', Number(apb_timeout) || 0, first_card_open ? 1 : 0, multi_card_open ? 1 : 0]);
-    const doorId = Number(r.insertId);
-    await audit(req, 'Added door', name);
-    res.status(201).json({ id: doorId });
-    pushDoorOptions(doorId);
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  const r = await execute(
+    `INSERT INTO doors (name, device_id, door_number, authorize_door_id, keep_open,
+                        verify_mode, apb_timeout, first_card_open, multi_card_open)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [name, device_id, door_number || 1, authorize_door_id || null, keep_open ? 1 : 0,
+     verify_mode || 'card', Number(apb_timeout) || 0, first_card_open ? 1 : 0, multi_card_open ? 1 : 0]);
+  const doorId = Number(r.insertId);
+  await audit(req, 'Added door', name);
+  res.status(201).json({ id: doorId });
+  pushDoorOptions(doorId);
 });
 
 router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
   const { name, device_id, door_number, authorize_door_id, keep_open,
           verify_mode, apb_timeout, first_card_open, multi_card_open } = req.body;
-  try {
-    await execute(
-      `UPDATE doors SET name=?, device_id=?, door_number=?, authorize_door_id=?, keep_open=?,
-       verify_mode=?, apb_timeout=?, first_card_open=?, multi_card_open=? WHERE id=?`,
-      [name, device_id, door_number, authorize_door_id || null, keep_open ? 1 : 0,
-       verify_mode || 'card', Number(apb_timeout) || 0, first_card_open ? 1 : 0, multi_card_open ? 1 : 0,
-       req.params.id]);
-    await audit(req, 'Edited door', name);
-    res.json({ ok: true });
-    pushDoorOptions(req.params.id);
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  await execute(
+    `UPDATE doors SET name=?, device_id=?, door_number=?, authorize_door_id=?, keep_open=?,
+     verify_mode=?, apb_timeout=?, first_card_open=?, multi_card_open=? WHERE id=?`,
+    [name, device_id, door_number, authorize_door_id || null, keep_open ? 1 : 0,
+     verify_mode || 'card', Number(apb_timeout) || 0, first_card_open ? 1 : 0, multi_card_open ? 1 : 0,
+     req.params.id]);
+  await audit(req, 'Edited door', name);
+  res.json({ ok: true });
+  pushDoorOptions(req.params.id);
 });
 
 router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
-  try {
-    await execute('DELETE FROM doors WHERE id=?', [req.params.id]);
-    await audit(req, 'Deleted door', `id:${req.params.id}`);
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  await execute('DELETE FROM doors WHERE id=?', [req.params.id]);
+  await audit(req, 'Deleted door', `id:${req.params.id}`);
+  res.json({ ok: true });
 });
 
 module.exports = router;
