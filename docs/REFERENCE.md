@@ -85,6 +85,8 @@ committed or copied between machines.
 | `APP_URL` | auto | Public URL used in emailed links |
 | `REQUIRE_2FA` | `false` | `true` = every user must use two-step login (an authenticator-app code after the password); users without it set it up at their next sign-in. The adapter account is exempt. Recommended when AXSYS is reachable from the internet |
 | `TOTP_ISSUER` | `AXSYS` | Name the authenticator app shows for this site |
+| `JWT_EXPIRES_IN` | `8h` | How long a sign-in lasts, e.g. `8h`, `7d`, `56d`. A changed password, a two-step reset, deactivating or deleting the user signs them out everywhere within 30 s, however long the session |
+| `SYNC_CHECK_MINUTES` | `30` | How often every board with auto sync on is compared with the database and corrected (minimum 5). Saves also trigger a sync a few seconds later |
 | `CORS_ORIGINS` | | Only needed if another site calls the API from a browser |
 | `ACCESS_LOG_MB`, `SYSTEM_LOG_MB`, `AUDIT_LOG_MB` | `5`, `2`, `5` | Size caps per log stream, trimmed oldest-first (see [INSTALL.md §10](../INSTALL.md#10-log-retention)) |
 | `UID_PREFIX_*` | | Person-ID prefixes used by the ZKAccess personnel import |
@@ -281,3 +283,13 @@ axsys/
 ├── backup.sh                   optional whole-install checkpoint archive
 └── docs/                       this reference
 ```
+
+## Recovering a locked-out account
+
+- **One user lost their phone or password:** an admin opens System → Users and
+  uses *Reset two-step* (they set the authenticator up again at next sign-in)
+  and/or sets a new password. Either signs that user out everywhere.
+- **No admin can sign in** (lost phone, no backup codes): on the server run
+  `docker exec axsys-api node scripts/recover-login.js <username>`; add
+  `--password` to also set a new random password, which it prints once.
+  The action is written to the audit log.

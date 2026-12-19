@@ -29,7 +29,7 @@ function readStepToken(token, purpose) {
 
 async function loadUser(id) {
   return (await query(
-    'SELECT id, username, full_name, role, active, is_system, totp_secret, totp_enabled, totp_last_step, totp_backup FROM sys_users WHERE id = ?',
+    'SELECT id, username, full_name, role, active, is_system, totp_secret, totp_enabled, totp_last_step, totp_backup, token_version FROM sys_users WHERE id = ?',
     [id]))[0] || null;
 }
 

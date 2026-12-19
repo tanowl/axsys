@@ -3,7 +3,7 @@ const router  = require('../lib/asyncRouter').asyncRouter();
 const bcrypt  = require('bcrypt');
 const jwt     = require('jsonwebtoken');
 const { query, execute } = require('../db');
-const { signToken, SECRET } = require('../middleware/auth');
+const { signToken, endSessions, sessionStillValid, SECRET } = require('../middleware/auth');
 const { audit }    = require('../middleware/audit');
 const { sendPasswordReset } = require('../mailer');
 const twoFactor = require('../lib/twoFactor');
@@ -23,7 +23,10 @@ async function twoFactorCaller(req) {
   let id = null, viaSetup = false;
   const header = req.headers.authorization || '';
   if (header.startsWith('Bearer ')) {
-    try { id = jwt.verify(header.slice(7), SECRET).id; } catch (_) { /* fall through */ }
+    try {
+      const p = jwt.verify(header.slice(7), SECRET);
+      if (await sessionStillValid(p)) id = p.id;
+    } catch (_) { /* fall through */ }
   }
   if (!id && req.body && req.body.setup_token) {
     const p = twoFactor.readStepToken(req.body.setup_token, 'mfa-setup');
@@ -53,7 +56,7 @@ router.post('/login', async (req, res) => {
 
   try {
     const rows = await query(
-      'SELECT id, username, password, full_name, role, active, is_system, totp_enabled FROM sys_users WHERE username = ?',
+      'SELECT id, username, password, full_name, role, active, is_system, totp_enabled, token_version FROM sys_users WHERE username = ?',
       [username]
     );
 
@@ -218,6 +221,7 @@ router.post('/reset-password', async (req, res) => {
     const hash = await bcrypt.hash(password, 10);
     await execute('UPDATE sys_users SET password = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
       [hash, rows[0].id]);
+    await endSessions(rows[0].id);   // a reset password signs the account out everywhere
     await audit(req, 'Password reset completed', `${rows[0].username} reset password via email link`);
     return res.json({ ok: true });
   } catch (err) {

@@ -44,6 +44,9 @@ async function request(method, path, body) {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  // Changing your own password or two-step login signs out your other devices and
+  // hands this browser a fresh token.
+  if (data && data.session_token) setToken(data.session_token);
   return data;
 }
 

@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS sys_users (
   totp_enabled   TINYINT(1) NOT NULL DEFAULT 0,
   totp_last_step BIGINT NULL COMMENT 'time step of the last accepted code, so a code works once',
   totp_backup    TEXT NULL COMMENT 'JSON array of SHA-256 hashes of unused backup codes',
+  token_version  INT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'bumped to sign the user out everywhere (password change, two-step reset)',
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );

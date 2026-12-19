@@ -111,6 +111,7 @@ async function applyMigrations() {
     ['totp_enabled',   'TINYINT(1) NOT NULL DEFAULT 0'],
     ['totp_last_step', 'BIGINT NULL'],
     ['totp_backup',    'TEXT NULL'],
+    ['token_version',  'INT UNSIGNED NOT NULL DEFAULT 0'],
   ]) {
     if (!cols.has(col)) {
       await pool.query(`ALTER TABLE sys_users ADD COLUMN ${col} ${ddl}`);

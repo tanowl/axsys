@@ -64,7 +64,7 @@ services:
       PORT: 3005
       NODE_ENV: production
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
-      JWT_EXPIRES_IN: 8h
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-8h}   # how long a sign-in lasts, e.g. 8h, 7d, 56d
       ADAPTER_PASSWORD: ${ADAPTER_PASSWORD:?Set ADAPTER_PASSWORD in .env}
       # Key for encrypt-at-rest of board passwords (devices.password). Optional:
       # when unset the API derives it from JWT_SECRET. Rotating it invalidates

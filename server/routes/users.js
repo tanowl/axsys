@@ -3,7 +3,7 @@ const router = require('../lib/asyncRouter').asyncRouter();
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const { query, execute } = require('../db');
-const { requireAuth, requireAdmin } = require('../middleware/auth');
+const { requireAuth, requireAdmin, endSessions, endOtherSessions } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
 
 router.get('/', requireAuth, requireAdmin, async (req, res) => {
@@ -45,7 +45,8 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
       [full_name, role, email || null, req.params.id]);
   }
   await audit(req, 'Update user', `id:${req.params.id}`);
-  res.json({ ok: true });
+  // A new password signs the user out on every other device.
+  res.json({ ok: true, ...(password ? await endOtherSessions(req, req.params.id) : {}) });
 });
 
 router.put('/:id/password', requireAuth, requireAdmin, async (req, res) => {
@@ -57,7 +58,7 @@ router.put('/:id/password', requireAuth, requireAdmin, async (req, res) => {
   const hash = await bcrypt.hash(password, 10);
   await execute('UPDATE sys_users SET password=?, updated_at=CURRENT_TIMESTAMP WHERE id=?', [hash, req.params.id]);
   await audit(req, 'Changed password', `user id:${req.params.id}`);
-  res.json({ ok: true });
+  res.json({ ok: true, ...(await endOtherSessions(req, req.params.id)) });
 });
 
 // POST /api/users/:id/reset-code  (admin) — issue a one-time password reset
@@ -95,13 +96,14 @@ router.post('/:id/2fa/reset', requireAuth, requireAdmin, async (req, res) => {
   if (rows[0].is_system) return res.status(403).json({ error: 'System accounts do not use two-step login' });
   await require('../lib/twoFactor').turnOff(rows[0].id);
   await audit(req, 'Reset two-step login', rows[0].username);
-  res.json({ ok: true });
+  res.json({ ok: true, ...(await endOtherSessions(req, rows[0].id)) });   // signed out everywhere (lost phone)
 });
 
 router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
   const rows = await query('SELECT username, is_system FROM sys_users WHERE id=?', [req.params.id]);
   if (!rows.length) return res.status(404).json({ error: 'Not found' });
   if (rows[0].is_system) return res.status(403).json({ error: 'System accounts cannot be deleted — remove them via .env/bootstrap' });
+  await endSessions(req.params.id);
   await execute('DELETE FROM sys_users WHERE id=?', [req.params.id]);
   await audit(req, 'Deleted system user', rows[0].username);
   res.json({ ok: true });

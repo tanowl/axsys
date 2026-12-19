@@ -15,18 +15,19 @@ const audits = [];
 async function fakeQuery(sql, params = []) {
   const s = sql.replace(/\s+/g, ' ').trim();
   let m;
-  if ((m = s.match(/^SELECT (.+) FROM sys_users WHERE (username|id) = \?/))) {
+  if ((m = s.match(/^SELECT (.+) FROM sys_users WHERE (username|id) ?= ?\?/))) {
     const row = [...users.values()].find(u => String(u[m[2]]) === String(params[0]));
     return row ? [{ ...row }] : [];
   }
   if (/^SELECT .+ FROM sys_users WHERE is_system = 0/.test(s)) return [...users.values()].filter(u => !u.is_system).map(u => ({ ...u }));
-  if ((m = s.match(/^UPDATE sys_users SET (.+) WHERE id = \?$/))) {
+  if ((m = s.match(/^UPDATE sys_users SET (.+) WHERE id ?= ?\?$/))) {
     const vals = [...params];
     const id = vals.pop();
     const row = users.get(Number(id));
     for (const part of m[1].split(',')) {
       const [col, v] = part.split('=').map(x => x.trim());
-      row[col] = v === '?' ? vals.shift() : v === 'NULL' ? null : Number(v);
+      const inc = v.match(/^(\w+) \+ 1$/);
+      row[col] = inc ? (Number(row[inc[1]]) || 0) + 1 : v === '?' ? vals.shift() : v === 'NULL' ? null : Number(v);
     }
     return { affectedRows: 1 };
   }
@@ -151,7 +152,11 @@ test('turning it off is refused while required; an admin can reset it', async ()
   const list = await call('GET', '/users', null, session);
   assert.equal(list.body.find(u => u.username === 'dave').totp_enabled, 1);
   assert.equal((await call('POST', '/users/2/2fa/reset', {}, session)).status, 403, 'not for system accounts');
-  assert.equal((await call('POST', '/users/1/2fa/reset', {}, session)).status, 200);
+  const reset = await call('POST', '/users/1/2fa/reset', {}, session);
+  assert.equal(reset.status, 200);
+  assert.ok(reset.body.session_token, 'resetting your own account gives this browser a fresh session');
+  assert.equal((await call('GET', '/auth/2fa', null, session)).status, 401, 'the old session is signed out');
+  session = reset.body.session_token;
   assert.equal(users.get(1).totp_enabled, 0);
   assert.equal(users.get(1).totp_secret, null);
   assert.equal((await login()).body.mfa_setup_required, true, 'set up again at the next sign-in');
@@ -170,4 +175,23 @@ test('when not required, a user can turn it off with a code', async () => {
   assert.equal((await call('POST', '/auth/2fa/disable', { code: totp.totp(sec) }, session)).status, 200);
   assert.equal(users.get(1).totp_enabled, 0);
   assert.ok(audits.some(a => a.startsWith('Two-step login turned off')));
+});
+
+test('a password change signs out other sessions; the changer keeps a fresh one', async () => {
+  delete process.env.REQUIRE_2FA;
+  users.get(1).totp_enabled = 0;
+  const other = (await login()).body.token;            // e.g. another device
+  assert.equal((await call('GET', '/auth/2fa', null, other)).status, 200);
+  const r = await call('PUT', '/users/1/password', { password: 'new-password-1' }, session);
+  assert.equal(r.status, 200);
+  assert.ok(r.body.session_token);
+  assert.equal((await call('GET', '/auth/2fa', null, other)).status, 401, 'other device signed out');
+  assert.equal((await call('GET', '/auth/2fa', null, r.body.session_token)).status, 200, 'this browser stays in');
+});
+
+test('a password-reset or two-step token is not accepted as a session', async () => {
+  const jwt = require('jsonwebtoken');
+  const { SECRET } = require('../middleware/auth');
+  const t = jwt.sign({ id: 1, username: 'dave', purpose: 'password-reset' }, SECRET, { expiresIn: '1h' });
+  assert.equal((await call('GET', '/users', null, t)).status, 401);
 });
