@@ -197,7 +197,7 @@ All endpoints are under `/api` and take a `Bearer` token from `/api/auth/login`.
 | GET/POST/DELETE | /api/departments | Bearer | Departments |
 | GET | /api/events | Bearer | Event history (server-side search and paging) |
 | GET | /api/audit | Bearer | Audit log |
-| GET/POST | /api/enrol/* | Bearer | Card enrolment by swiping at a reader |
+| GET/POST | /api/enrol/* | Bearer | Swipe capture for enrolment readers (no UI uses it yet; unused unless `enrol_readers` has rows) |
 | GET/POST | /api/backup | Admin | Backup status, run now, download |
 | GET/POST/PUT/DELETE | /api/users | Admin | System users |
 

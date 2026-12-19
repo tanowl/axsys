@@ -15,7 +15,8 @@ of renting one.
 ## Features
 
 - **People and cards:** cardholders, multiple cards per person, departments, issue and
-  expiry dates (enforced by the board itself), card enrolment by swiping at a reader.
+  expiry dates (enforced by the board itself), and registering an unknown card to a person
+  straight from the access log.
 - **Access rules:** access groups, doors and time schedules, pushed to the controllers
   automatically when you save.
 - **Live monitor:** card swipes, door alarms and board online/offline status as they happen.

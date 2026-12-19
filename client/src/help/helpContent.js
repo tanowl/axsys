@@ -168,14 +168,14 @@ export const HELP = {
   },
   readers: {
     title: 'Readers',
-    intro: 'Readers are the physical card readers wired to a door on a C3-400 controller. AXSYS uses them to label which reader a swipe came from and to enrol cards over TCP/IP.',
+    intro: 'Readers are the physical card readers wired to a door on a C3-400 controller. AXSYS uses them to label which reader a swipe came from.',
     sections: [
       { h: 'The list', items: [
         'Columns: Name, Device, Door, # (reader number), TCP/IP and Dir (IN or OUT). Filter and sort under any heading; "Clear filters and sort" resets both.',
         'A reader must be linked to a door on its own C3-400, so the Controller list only offers C3-400 devices and the Door list shows only doors wired to the selected controller.',
       ] },
       { h: 'Add / Edit Reader', items: [
-        'Reader Name, Controller and Door are required — "Save" stays unavailable until they are set. TCP/IP is optional (used for card enrolment) and Direction is IN or OUT.',
+        'Reader Name, Controller and Door are required — "Save" stays unavailable until they are set. TCP/IP is optional and Direction is IN or OUT.',
         'Changing the Controller resets Door to the first door on the new controller.',
       ] },
       { h: 'Deleting a reader', items: [
