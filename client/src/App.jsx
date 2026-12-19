@@ -11,10 +11,11 @@ import ResetPasswordScreen from './pages/ResetPasswordScreen.jsx';
 import PersonnelScreen  from './pages/PersonnelScreen.jsx';
 import ReportsScreen    from './pages/ReportsScreen.jsx';
 import GroupsScreen     from './pages/GroupsScreen.jsx';
-import {
-  SchedulesScreen, DevicesScreen, ReadersScreen,
-  SystemScreen, UserManagementScreen,
-} from './pages/OtherScreens.jsx';
+import { SchedulesScreen } from './pages/SchedulesScreen.jsx';
+import { DevicesScreen } from './pages/DevicesScreen.jsx';
+import { ReadersScreen } from './pages/ReadersScreen.jsx';
+import { SystemScreen } from './pages/SystemScreen.jsx';
+import { UserManagementScreen } from './pages/UserManagementScreen.jsx';
 
 /* ── Navigation config — top tab bar ─────────────────────────── */
 // A tab is either a single screen (`items: null`) or a dropdown of screens.
