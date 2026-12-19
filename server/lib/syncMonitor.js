@@ -9,7 +9,7 @@ const { callAdapter, ZK_ADAPTER_HOST, ZK_ADAPTER_PORT } = require('../adapterCli
 const zkRead = path => callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, path, null, 'GET', 60000);
 const { diffBoard } = require('./boardDrift');
 
-const ZK = ['C3-400', 'C3-200', 'C3-100'];
+const { isZk } = require('./boardTypes');
 const MAX_DETAIL = 300;
 const running = new Set();
 const timers = new Map();
@@ -54,7 +54,7 @@ async function checkDevice(dev) {
 
 async function checkAll() {
   const devs = await query("SELECT id, name, ip, type FROM devices WHERE status = 'online'");
-  for (const d of devs) if (ZK.includes(String(d.type).toUpperCase())) {
+  for (const d of devs) if (isZk(d.type)) {
     try { const rec = await checkDevice(d); await require('./syncApply').autoApplyIfEnabled(d, rec); }
     catch (e) { console.error('[Sync] check failed:', e.message); }
   }
@@ -68,7 +68,7 @@ function checkSoon(name) {
     timers.delete(name);
     try {
       const r = await query("SELECT id, name, ip, type FROM devices WHERE name = ? AND status = 'online'", [name]);
-      if (r.length && ZK.includes(String(r[0].type).toUpperCase())) { const rec = await checkDevice(r[0]); await require('./syncApply').autoApplyIfEnabled(r[0], rec); }
+      if (r.length && isZk(r[0].type)) { const rec = await checkDevice(r[0]); await require('./syncApply').autoApplyIfEnabled(r[0], rec); }
     } catch (e) { console.error('[Sync] check failed:', e.message); }
   }, 45000));
 }

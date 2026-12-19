@@ -7,12 +7,18 @@ const { getParameter } = require('./settings');
 const { zkCall } = require('../adapterClient');
 const { encryptSecret, decryptSecret } = require('../lib/passwordVault');
 
-// ZKTeco controller types — the only ones with a C3-400-style user table that
-// the adapter can clear. MQTT/OSDP devices have no board-side card store.
-const ZK_TYPES = ['C3-400', 'C3-200', 'C3-100'];
+const boardTypes = require('../lib/boardTypes');
+const isZkType = boardTypes.isZk;
 
-function isZkType(type) {
-  return ZK_TYPES.includes(String(type || '').toUpperCase());
+// The type a create/update may store: a known model, and a supported one unless the
+// device already has it (an old row of a model AXSYS cannot drive can still be edited).
+function checkType(type, current = null) {
+  const t = boardTypes.normType(type);
+  if (!t) return { error: `Unknown device type "${type}" (use one of ${boardTypes.ALL_TYPES.join(', ')})` };
+  if (!boardTypes.boardType(t).supported && t !== boardTypes.normType(current)) {
+    return { error: `${t} devices are not supported yet` };
+  }
+  return { type: t };
 }
 
 // Controller serial number (printed on the board sticker, e.g. DGD0000000000000001).
@@ -84,7 +90,7 @@ function parseParams(body) {
 async function pushBoardOptions(deviceId) {
   try {
     const rows = await query('SELECT name, ip, type, anti_passback, interlock FROM devices WHERE id = ?', [deviceId]);
-    if (!rows.length || rows[0].type === 'MQTT') return;
+    if (!rows.length || !boardTypes.supports(rows[0].type, 'boardOptions')) return;
     const d = rows[0];
     const res = await zkCall('/board-options', {
       controllerSn: d.name, controllerIp: d.ip,
@@ -100,6 +106,9 @@ async function pushBoardOptions(deviceId) {
 router.get('/alerts', requireAuth, async (req, res) => {
   try { res.json(await require('../lib/offlineAlert').longOffline()); } catch (e) { res.status(500).json({ error: e.message }); }
 });
+
+// GET /api/devices/types — the controller models AXSYS knows and what each can do (lib/boardTypes).
+router.get('/types', requireAuth, (req, res) => res.json(boardTypes.publicList()));
 
 router.get('/', requireAuth, async (req, res) => {
   try {
@@ -159,6 +168,9 @@ router.post('/', requireAuth, requireAdmin, async (req, res) => {
   const { name, ip, type, door_count, clear, password, anti_passback, interlock } = req.body;
   const serial = cleanSerial(req.body.serial_number);
   if (!name || !ip) return res.status(400).json({ error: 'name and ip required' });
+  const checked = checkType(type || boardTypes.DEFAULT_TYPE);
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  const devType = checked.type;
   try {
     // Set to current default: a new device without an explicit format inherits
     // the system's active Wiegand format.
@@ -169,7 +181,7 @@ router.post('/', requireAuth, requireAdmin, async (req, res) => {
     const params = parseParams(req.body);
     const r = await execute(
       'INSERT INTO devices (name, ip, type, door_count, serial_number, password, anti_passback, interlock, wiegand_format_id, wiegand_params) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [name, ip, type || 'C3-400', door_count || 4, serial, encryptSecret(password),
+      [name, ip, devType, door_count || boardTypes.boardType(devType).doors, serial, encryptSecret(password),
        anti_passback ? 1 : 0, interlock ? 1 : 0, formatId,
        Object.keys(params).length ? JSON.stringify(params) : null]
     );
@@ -181,7 +193,7 @@ router.post('/', requireAuth, requireAdmin, async (req, res) => {
     // list and reachable — otherwise the add is rolled back so a device can
     // never exist in a half-cleared state.
     let cleared = null;
-    if (clear && isZkType(type || 'C3-400')) {
+    if (clear && boardTypes.supports(devType, 'wipe')) {
       try {
         const result = await zkCall('/clear', { controllerSn: name, controllerIp: ip });
         if (result.status === 200) {
@@ -209,8 +221,10 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
     // Board password semantics: blank = keep the stored value (so the UI can
     // leave the field empty), clear_password = remove the override (inherit
     // the site-wide ZK_PASSWORD default).
-    const rows = await query('SELECT password, serial_number FROM devices WHERE id=?', [req.params.id]);
+    const rows = await query('SELECT password, serial_number, type FROM devices WHERE id=?', [req.params.id]);
     if (!rows.length) return res.status(404).json({ error: 'Device not found' });
+    const checked = checkType(type, rows[0].type);
+    if (checked.error) return res.status(400).json({ error: checked.error });
     // A request that does not mention serial_number leaves the stored one alone.
     const serial = req.body.serial_number === undefined ? rows[0].serial_number : cleanSerial(req.body.serial_number);
     const keepExisting = (password == null || password === '') && !clear_password;
@@ -219,7 +233,7 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
       `UPDATE devices SET name=?, ip=?, type=?, door_count=?, status=?, serial_number=?, password=?,
        anti_passback=?, interlock=?, wiegand_format_id=?, wiegand_params=?,
        updated_at=CURRENT_TIMESTAMP WHERE id=?`,
-      [name, ip, type, door_count, status || 'offline', serial, newPassword,
+      [name, ip, checked.type, door_count, status || 'offline', serial, newPassword,
        anti_passback ? 1 : 0, interlock ? 1 : 0, formatId,
        Object.keys(params).length ? JSON.stringify(params) : null, req.params.id]
     );

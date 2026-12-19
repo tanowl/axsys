@@ -17,6 +17,8 @@
 const { zkCall } = require('../adapterClient');
 const { isFullTimeSchedule } = require('../routes/settings');
 const { validityWindow } = require('./zkTime');
+const { typesWith, placeholders } = require('./boardTypes');
+const DOOR_OPTION_TYPES = typesWith('doorOptions');
 
 // Build the full per-door payload for one board from the doors table, including
 // the AXSYS `authorize_door_id` (site-wide ZK door id) with door_number fallback
@@ -27,9 +29,9 @@ async function deviceDoors(deviceId) {
            dev.name AS device_name, dev.ip AS device_ip
     FROM doors d
     JOIN devices dev ON dev.id = d.device_id
-    WHERE d.device_id = ? AND dev.type <> 'MQTT'
+    WHERE d.device_id = ? AND dev.type IN (${placeholders(DOOR_OPTION_TYPES)})
     ORDER BY d.door_number
-  `, [deviceId]);
+  `, [deviceId, ...DOOR_OPTION_TYPES]);
 }
 
 // Push every door's option set to the board. Returns a summary. Uses the

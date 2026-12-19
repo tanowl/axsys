@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { doors as doorApi } from '../api.js';
 import { Modal } from './shared.jsx';
+import { useBoardTypes } from '../lib/boardTypes.js';
 
 // Format a number of seconds as a compact human duration: "2d 4h 30m", "45m".
 function fmtDuration(totalSecs) {
@@ -33,6 +34,7 @@ function fmtDuration(totalSecs) {
  *   onDoorsChanged(list) — parent refreshes its door list after a change
  */
 export default function DoorActionsModal({ door, doors = [], devices = [], schedules = [], isAdmin, onClose, onDoorsChanged }) {
+  const bt = useBoardTypes();
   const liveDoor = (door && doors.find(x => Number(x.id) === Number(door.id))) || door;
 
   // Per-door transient state
@@ -133,14 +135,7 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
   const activeIntra = liveDoor?.keep_open_tz
     ? schedules.find(s => Number(s.id) === Number(liveDoor.keep_open_tz)) : null;
 
-  const controllerOptions = () => {
-    const list = devices.filter(d => d.type === 'C3-400');
-    if (f.device_id && !list.some(d => Number(d.id) === Number(f.device_id))) {
-      const cur = devices.find(d => Number(d.id) === Number(f.device_id));
-      if (cur) return [...list, cur];
-    }
-    return list;
-  };
+  const controllerOptions = () => bt.withFeature(devices, 'doorPorts', f.device_id);
   const doorDevice = devices.find(d => Number(d.id) === Number(f.device_id));
 
   const saveEdit = async () => {
@@ -182,7 +177,9 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
 
   const dev = devices.find(x => Number(x.id) === Number(liveDoor.device_id));
   const online = dev?.status === 'online';
-  const isC3 = dev ? dev.type !== 'MQTT' : true; // unknown controller → assume C3 board
+  // Keep-open / intraday need a board that supports them; until the type list has loaded (or for
+  // an unknown controller) assume it does, as before.
+  const isC3 = dev && bt.ready ? bt.supports(dev.type, 'keepOpen') : true;
 
   return (
     <Modal title={editing ? 'Edit Door' : 'Door Actions'} onClose={onClose}>

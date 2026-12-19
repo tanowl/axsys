@@ -12,6 +12,8 @@
  */
 require('dotenv').config();
 const { pool } = require('../db');
+const { typesWith, placeholders } = require('../lib/boardTypes');
+const CARD_TYPES = typesWith('cards');
 const { provisionUsers } = require('../lib/boardProvision');
 
 (async () => {
@@ -19,7 +21,7 @@ const { provisionUsers } = require('../lib/boardProvision');
 
   const devices = deviceId
     ? await pool.query('SELECT id, name, ip FROM devices WHERE id = ?', [deviceId])
-    : await pool.query(`SELECT id, name, ip FROM devices WHERE type <> 'MQTT'`);
+    : await pool.query(`SELECT id, name, ip FROM devices WHERE type IN (${placeholders(CARD_TYPES)})`, CARD_TYPES);
 
   if (!devices.length) { console.error('[sync] no devices found'); return pool.end(); }
 

@@ -41,6 +41,10 @@ router.use((req, _res, next) => {
 // because the adapter is temporarily unreachable — it logs and the card can be
 // re-pushed later.
 
+// Board models that keep a card whitelist (lib/boardTypes).
+const { typesWith, placeholders } = require('../lib/boardTypes');
+const CARD_TYPES = typesWith('cards');
+
 function bg(promise, what) {
   promise.catch(err => console.error(`[Persons] Card sync (${what}):`, err.message));
 }
@@ -81,8 +85,8 @@ async function c3DevicesForPerson(personId) {
   if (!deviceIds.length) return [];
   return query(`
     SELECT id, name, ip FROM devices
-    WHERE id IN (${deviceIds.map(() => '?').join(',')}) AND type <> 'MQTT'
-  `, deviceIds);
+    WHERE id IN (${placeholders(deviceIds)}) AND type IN (${placeholders(CARD_TYPES)})
+  `, [...deviceIds, ...CARD_TYPES]);
 }
 
 // The doors a person is allowed on one controller (board-relative relay
@@ -135,7 +139,7 @@ async function doorTimezonePayload(personId, deviceId) {
 }
 
 async function allC3Devices() {
-  return query(`SELECT id, name, ip FROM devices WHERE type <> 'MQTT'`);
+  return query(`SELECT id, name, ip FROM devices WHERE type IN (${placeholders(CARD_TYPES)})`, CARD_TYPES);
 }
 
 // The board Pin for a token: lib/tokenPin (shared with board check / Replace board).

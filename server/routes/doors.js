@@ -4,6 +4,7 @@ const { query, execute } = require('../db');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
 const { zkCall } = require('../adapterClient');
+const { supports } = require('../lib/boardTypes');
 
 // Board door VerifyType values. 4 (card only) is the captured ZKBio default and
 // is what a fresh door uses; the other two are INFERRED from the standard
@@ -22,7 +23,7 @@ async function pushDoorOptions(doorId) {
        FROM doors d JOIN devices dev ON dev.id = d.device_id WHERE d.id = ?`, [doorId]);
     if (!rows.length) return;
     const d = rows[0];
-    if (d.device_type === 'MQTT') return; // no board option surface
+    if (!supports(d.device_type, 'doorOptions')) return; // no board option surface
     const n = d.door_number;
     const options = {
       [`Door${n}VerifyType`]:        VERIFY_TYPE[d.verify_mode] != null ? VERIFY_TYPE[d.verify_mode] : 4,

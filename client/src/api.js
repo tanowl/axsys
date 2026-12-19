@@ -126,6 +126,7 @@ export const schedules = {
 // ── Devices ───────────────────────────────────────────────────
 export const devices = {
   list:   ()          => get('/devices'),
+  types:  ()          => get('/devices/types'),
   create: (data)      => post('/devices', data),
   update: (id, data)  => put(`/devices/${id}`, data),
   delete: (id, confirmName) => del(`/devices/${id}?confirm=${encodeURIComponent(confirmName || '')}`),

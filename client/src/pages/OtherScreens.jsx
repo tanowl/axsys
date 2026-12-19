@@ -14,6 +14,7 @@ import {
   DAYS, ACCESS_LEVELS, SCHED_COLORS, genUID,
 } from '../components/shared.jsx';
 import DoorActionsModal from '../components/DoorActionsModal.jsx';
+import { useBoardTypes } from '../lib/boardTypes.js';
 
 /* ── Schedule Modal ────────────────────────────────────────── */
 function ScheduleModal({ schedule, onClose, onSaved }) {
@@ -189,7 +190,8 @@ export function SchedulesScreen() {
 /* ── DevicesScreen ─────────────────────────────────────────── */
 // Read-only board comparison status for one controller (see lib/syncMonitor on the server).
 function SyncBadge({ d, onOpen, onCheck }) {
-  if (!['C3-400','C3-200','C3-100'].includes(d.type)) return <span style={{color:'var(--slate-300)'}}>—</span>;
+  const bt = useBoardTypes();
+  if (!bt.supports(d.type, 'check')) return <span style={{color:'var(--slate-300)'}}>—</span>;
   const auto = !!d.sync_apply;
   const autoTag = <div style={{marginTop:3}}><span className={`badge ${auto ? 'b-emerald' : 'b-slate'}`} title={auto ? 'AXSYS keeps this board matching automatically (checks every 30 minutes and when the board comes back online)' : 'Changes are only written to this board when you press Apply in Board check'}>Auto sync {auto ? 'on' : 'off'}</span></div>;
   if (!d.sync_checked_at) return <div><button className="ghost xs" onClick={onCheck} title="Compare this board with AXSYS now (read-only)">Not checked - check now</button>{autoTag}</div>;
@@ -303,6 +305,7 @@ export function DevicesScreen() {
   const [deleteError, setDeleteError] = useState('');
   const [save, { loading: saving }] = useMutation();
   const [del, { loading: deleting }] = useMutation();
+  const bt = useBoardTypes();
   const blank = { name:'', ip:'', type:'C3-400', door_count:4, status:'offline', serial_number:'', password:'', clear_password:false, anti_passback:false, interlock:false, wiegand_format_id:null, wiegand_params:{} };
   const [f, setF] = useState(blank);
   const [clearOnAdd, setClearOnAdd] = useState(false); // wipe the board's card data when adding
@@ -333,18 +336,9 @@ export function DevicesScreen() {
   const [doorSaveError, setDoorSaveError] = useState('');
   const [dF, setDF] = useState({ name:'', device_id:'', door_number:1, authorize_door_id:'' });
   const [saveDoor, { loading: savingDoor }] = useMutation();
-  // Doors hang off physical door ports, so only C3-400 controllers apply.
-  const controllers = devices.filter(d => d.type === 'C3-400');
-  const controllerOptions = () => {
-    const list = controllers;
-    // Keep the currently assigned controller visible when editing a door that
-    // was linked to a non-C3-400 device before this rule existed.
-    if (dF.device_id && !list.some(d => Number(d.id) === Number(dF.device_id))) {
-      const cur = devices.find(d => Number(d.id) === Number(dF.device_id));
-      if (cur) return [...list, cur];
-    }
-    return list;
-  };
+  // Doors hang off physical door ports, so only controllers with door ports apply.
+  const controllers = bt.withFeature(devices, 'doorPorts');
+  const controllerOptions = () => bt.withFeature(devices, 'doorPorts', dF.device_id);
   const doorDevice = devices.find(d => Number(d.id) === Number(dF.device_id));
   const openAddDoor = () => {
     setDF({ name:'', device_id: controllers[0]?.id || '', door_number:1, authorize_door_id:'' });
@@ -538,9 +532,9 @@ export function DevicesScreen() {
               <td><SyncBadge d={d} onOpen={()=>handleCheck(d)} onCheck={async()=>{ try { await devApi.syncCheck(d.id); refetch(); } catch (e) { setDeleteError(e.message || 'Check failed'); } }}/></td>
               <td><div style={{display:'flex',gap:4}}>
                 <button className="ghost xs" onClick={()=>openEdit(d)}><i className="ti ti-edit"/></button>
-                {['C3-400','C3-200','C3-100'].includes(d.type) && <button className="ghost xs" title="Clear board data" onClick={()=>handleClear(d)} disabled={clearing}><i className="ti ti-eraser"/></button>}
-                {['C3-400','C3-200','C3-100'].includes(d.type) && <button className="ghost xs" title="Check board — compare its cards with AXSYS (read-only)" onClick={()=>handleCheck(d)} disabled={checking}><i className="ti ti-checklist"/></button>}
-                {['C3-400','C3-200','C3-100'].includes(d.type) && <button className="ghost xs" title="Replace board — re-provision from AXSYS" onClick={()=>handleReplace(d)} disabled={replacing || !!replaceProgress}><i className="ti ti-refresh"/></button>}
+                {bt.supports(d.type,'wipe') && <button className="ghost xs" title="Clear board data" onClick={()=>handleClear(d)} disabled={clearing}><i className="ti ti-eraser"/></button>}
+                {bt.supports(d.type,'check') && <button className="ghost xs" title="Check board — compare its cards with AXSYS (read-only)" onClick={()=>handleCheck(d)} disabled={checking}><i className="ti ti-checklist"/></button>}
+                {bt.supports(d.type,'replace') && <button className="ghost xs" title="Replace board — re-provision from AXSYS" onClick={()=>handleReplace(d)} disabled={replacing || !!replaceProgress}><i className="ti ti-refresh"/></button>}
                 <button className="ghost xs" style={{color:'var(--rose)'}} onClick={()=>handleDel(d.id)} disabled={deleting}><i className="ti ti-trash"/></button>
               </div></td>
             </tr>
@@ -597,7 +591,7 @@ export function DevicesScreen() {
         <div className="field"><label htmlFor="device-name">Device Name</label><input id="device-name" name="name" value={f.name} onChange={e=>setF({...f,name:e.target.value})}/></div>
         <div className="grid2">
           <div className="field"><label htmlFor="device-ip">IP / Connection</label><input id="device-ip" name="ip" value={f.ip} onChange={e=>setF({...f,ip:e.target.value})} placeholder="192.168.x.x or mqtt://..."/></div>
-          <div className="field"><label htmlFor="device-type">Type</label><select id="device-type" name="type" value={f.type} onChange={e=>setF({...f,type:e.target.value})}>{['C3-400','C3-200','C3-100','MQTT','OSDP'].map(t=><option key={t}>{t}</option>)}</select></div>
+          <div className="field"><label htmlFor="device-type">Type</label><select id="device-type" name="type" value={f.type} onChange={e=>{const t=e.target.value;setF({...f,type:t,...(f.id?{}:{door_count:bt.info(t)?.doors||f.door_count})});}}>{bt.offered(f.type).map(t=><option key={t.type} value={t.type}>{t.type}</option>)}</select></div>
         </div>
         <div className="grid2">
           <div className="field"><label htmlFor="device-door-count">Door Count</label><select id="device-door-count" name="door_count" value={f.door_count} onChange={e=>setF({...f,door_count:parseInt(e.target.value)})}>{[1,2,4].map(n=><option key={n} value={n}>{n}</option>)}</select></div>
@@ -620,11 +614,11 @@ export function DevicesScreen() {
           </div>
         </div>
         <div style={{fontSize:12,color:'var(--slate-400)',marginTop:6}}>Blank values inherit the System defaults. Per-device settings apply when cards are pushed to this controller.</div>
-        {['C3-400','C3-200','C3-100'].includes(f.type) && <div className="field"><label htmlFor="device-serial">Serial number</label>
+        {bt.supports(f.type,'serial') && <div className="field"><label htmlFor="device-serial">Serial number</label>
           <input id="device-serial" name="serial_number" value={f.serial_number||''} onChange={e=>setF({...f,serial_number:e.target.value})} placeholder="e.g. DGD0000000000000001 (on the board sticker)"/>
           <div style={{fontSize:12,color:'var(--slate-400)',marginTop:4}}>Needed for live card events and the stored-log import. A new or changed board is picked up by the adapter within about a minute — no restart.</div>
         </div>}
-        {['C3-400','C3-200','C3-100'].includes(f.type) && <>
+        {bt.supports(f.type,'password') && <>
           <div style={{fontWeight:700,fontSize:13.5,textTransform:'uppercase',letterSpacing:.5,color:'var(--slate-800)',margin:'16px 0 8px'}}>Board Password (ZKTeco)</div>
           <div className="field"><label htmlFor="device-password">Communication password</label>
             <input id="device-password" name="password" type="password" autoComplete="new-password" value={f.password} onChange={e=>setF({...f,password:e.target.value})} placeholder="Blank = inherit site-wide default"/>
@@ -658,11 +652,11 @@ export function DevicesScreen() {
           </>}
         </>}
         {devSaveError && <div className="error-banner" style={{marginTop:10}}><i className="ti ti-alert-circle"/>{devSaveError}</div>}
-        {!f.id && ['C3-400','C3-200','C3-100'].includes(f.type) && <label className="check-label" style={{marginTop:14}}>
+        {!f.id && bt.supports(f.type,'wipe') && <label className="check-label" style={{marginTop:14}}>
           <input type="checkbox" checked={clearOnAdd} onChange={e=>setClearOnAdd(e.target.checked)}/>
           <span style={{fontWeight:600,fontSize:13.5}}>Clear data in the device when adding</span>
         </label>}
-        {!f.id && ['C3-400','C3-200','C3-100'].includes(f.type) && <div style={{fontSize:12,color:'var(--rose)',marginTop:4}}>Deletes all cards and access rules stored on the board (except the event record). The controller must already be online, otherwise the device will not be added.</div>}
+        {!f.id && bt.supports(f.type,'wipe') && <div style={{fontSize:12,color:'var(--rose)',marginTop:4}}>Deletes all cards and access rules stored on the board (except the event record). The controller must already be online, otherwise the device will not be added.</div>}
         <div style={{display:'flex',gap:8,justifyContent:'flex-end',marginTop:8}}>
           <button onClick={()=>setDevModal(false)}>Cancel</button>
           <button className="primary" onClick={handleSave} disabled={saving||!f.name||!f.ip}>{saving?'Saving…':'Save Device'}</button>
@@ -697,7 +691,7 @@ export function DevicesScreen() {
             </div>
           </details>
         )}
-        <div style={{fontSize:12,color:'var(--slate-400)',marginTop:6}}>Each door maps to a physical door port on a C3-400 controller.</div>
+        <div style={{fontSize:12,color:'var(--slate-400)',marginTop:6}}>Each door maps to a physical door port on a ZKTeco C3 controller.</div>
         {doorSaveError && <div className="error-banner" style={{marginTop:10}}><i className="ti ti-alert-circle"/>{doorSaveError}</div>}
         <div style={{display:'flex',gap:8,justifyContent:'flex-end',marginTop:8}}>
           <button onClick={()=>setDoorModal(null)}>Cancel</button>
@@ -900,19 +894,11 @@ export function ReadersScreen() {
   const [save, { loading: saving }] = useMutation();
   const [del,  { loading: deleting }] = useMutation();
 
-  // Reader ports live on C3-400 controllers; a reader must sit on a door that
+  // Reader ports live on controllers with door ports; a reader must sit on a door that
   // belongs to the controller it is wired to.
-  const controllers = devices.filter(d => d.type === 'C3-400');
-  const controllerOptions = () => {
-    const list = controllers;
-    // Keep the currently assigned controller visible when editing a reader that
-    // was linked to a non-C3-400 device before this rule existed.
-    if (f.device_id && !list.some(d => Number(d.id) === Number(f.device_id))) {
-      const cur = devices.find(d => Number(d.id) === Number(f.device_id));
-      if (cur) return [...list, cur];
-    }
-    return list;
-  };
+  const bt = useBoardTypes();
+  const controllers = bt.withFeature(devices, 'doorPorts');
+  const controllerOptions = () => bt.withFeature(devices, 'doorPorts', f.device_id);
   const deviceDoors = doors.filter(d => Number(d.device_id) === Number(f.device_id));
   const switchDevice = id => {
     const devDoors = doors.filter(d => Number(d.device_id) === Number(id));
@@ -938,7 +924,7 @@ export function ReadersScreen() {
         </div>
       </div>
       <ErrorBanner error={error} onRetry={refetch}/>
-      <div style={{color:'var(--slate-400)',fontSize:13.5,marginBottom:20}}>Readers are wired to a C3-400 controller and control one of its doors.</div>
+      <div style={{color:'var(--slate-400)',fontSize:13.5,marginBottom:20}}>Readers are wired to a ZKTeco C3 controller and control one of its doors.</div>
       <div className="card"><TableCount t={rdTT} noun="readers"/><table><thead><tr><SortTh t={rdTT} k="name" label="Name"/><SortTh t={rdTT} k="device" label="Device"/><SortTh t={rdTT} k="door" label="Door"/><SortTh t={rdTT} k="num" label="#"/><SortTh t={rdTT} k="ip" label="TCP/IP"/><SortTh t={rdTT} k="dir" label="Dir"/><th style={{width:90}}></th></tr></thead>
         <tbody>{rdTT.rows.map(r=>(
           <tr key={r.id}>
@@ -971,7 +957,7 @@ export function ReadersScreen() {
             </select>
           </div>
         </div>
-        <div style={{fontSize:12,color:'var(--slate-400)',marginTop:6}}>The door list shows only doors wired to the selected controller — a reader must be linked to a door on its own C3-400.</div>
+        <div style={{fontSize:12,color:'var(--slate-400)',marginTop:6}}>The door list shows only doors wired to the selected controller — a reader must be linked to a door on its own controller.</div>
         <div className="grid2">
           <div className="field"><label htmlFor="reader-num">Reader #</label><input id="reader-num" name="reader_num" value={f.reader_num} onChange={e=>setF({...f,reader_num:e.target.value})}/></div>
           <div className="field"><label htmlFor="reader-ip">TCP/IP (optional)</label><input id="reader-ip" name="ip" value={f.ip||''} onChange={e=>setF({...f,ip:e.target.value})} placeholder="192.168.x.x"/></div>

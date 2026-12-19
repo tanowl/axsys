@@ -133,7 +133,7 @@ export const HELP = {
         'Row buttons: edit the device, Clear board data (eraser), Check board (checklist), Replace board (refresh) and delete. Clear, Check and Replace only appear for ZKTeco C3 boards (C3-400, C3-200, C3-100).',
       ] },
       { h: 'Add / Edit Device', items: [
-        'Device Name and IP / Connection are required. Type is C3-400, C3-200, C3-100, MQTT or OSDP, and Door Count is 1, 2 or 4.',
+        'Device Name and IP / Connection are required. Type is C3-400, C3-200, C3-100 or MQTT (OSDP is not supported yet). Door Count is 1, 2 or 4 and is filled in from the type when adding.',
         'Wiegand: leave Format and Duplicate Card Policy blank to inherit the System defaults. Per-device values apply when cards are pushed to this controller.',
         'Serial number (on the board sticker) is needed for live card events and the stored-log import. A new or changed board is picked up within about a minute — no restart.',
         'Board Password is the communication password the board uses. Blank inherits the site-wide default (ZK_PASSWORD); on a board that already has a per-device password, blank keeps it. Tick "Clear per-device password (use site-wide default)" to go back.',

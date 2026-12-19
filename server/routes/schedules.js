@@ -5,6 +5,8 @@ const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
 const { zkCall } = require('../adapterClient');
 const { isFullTimeSchedule } = require('./settings');
+const { typesWith, placeholders } = require('../lib/boardTypes');
+const SCHEDULE_TYPES = typesWith('schedules');
 
 // ── Schedule → board timezone sync ──────────────────────────────────────────
 // Program a schedule's timezone definition onto every C3-400 board that grants
@@ -24,8 +26,8 @@ async function syncScheduleToBoards(schedule) {
     FROM access_rules ar
     JOIN doors d     ON d.id = ar.door_id
     JOIN devices dev ON dev.id = d.device_id
-    WHERE ar.schedule_id = ? AND dev.type <> 'MQTT'
-  `, [schedule.id]);
+    WHERE ar.schedule_id = ? AND dev.type IN (${placeholders(SCHEDULE_TYPES)})
+  `, [schedule.id, ...SCHEDULE_TYPES]);
   if (!devices.length) {
     return { timezoneId, pushed: [], failed: [], note: 'No doors are granted under this schedule' };
   }
