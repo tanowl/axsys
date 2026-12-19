@@ -1,9 +1,15 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { auth as authApi } from '../api.js';
+import TwoFactorSetup from '../components/TwoFactorSetup.jsx';
 
 export default function LoginScreen() {
-  const { login, loginError, loginLoading } = useAuth();
+  const { login, completeLogin, loginError, loginLoading } = useAuth();
+  // Second step after the password: { step: 'mfa', mfaToken } or { step: 'setup', setupToken }.
+  const [pending, setPending] = useState(null);
+  const [code, setCode] = useState('');
+  const [codeError, setCodeError] = useState('');
+  const [codeBusy, setCodeBusy] = useState(false);
 
   // Remember the username across refreshes so a failed attempt isn't lost.
   // The password is deliberately kept only in component state (never stored).
@@ -19,10 +25,77 @@ export default function LoginScreen() {
   const submit = async e => {
     e.preventDefault();
     if (!username || !password) return;
+    setCodeError('');
     const ok = await login(username, password);
+    if (ok && ok.step) { setPending(ok); setPassword(''); setCode(''); setCodeError(''); return; }
     if (ok) sessionStorage.removeItem('axsys_username');
     else sessionStorage.setItem('axsys_username', username);
   };
+
+  const backToPassword = () => { setPending(null); setCode(''); setCodeError(''); };
+
+  const submitCode = async e => {
+    e.preventDefault();
+    setCodeError('');
+    setCodeBusy(true);
+    try {
+      const data = await authApi.loginMfa(pending.mfaToken, code.trim());
+      sessionStorage.removeItem('axsys_username');
+      completeLogin(data);
+    } catch (err) {
+      if (/expired/i.test(err.message || '')) backToPassword();
+      setCodeError(err.message || 'That code is not right');
+    } finally {
+      setCodeBusy(false);
+    }
+  };
+
+  const card = body => (
+    <div className="login-wrap">
+      <div className="login-card">
+        <div className="login-logo">
+          <i className="ti ti-lock-access"/>
+          <span className="login-logo-text">AXSYS</span>
+        </div>
+        <div className="login-sub">Access Control Management System</div>
+        {body}
+      </div>
+    </div>
+  );
+
+  if (pending && pending.step === 'setup') return card(<>
+    <div style={{ fontSize:13, color:'var(--slate-600)', marginBottom:12, background:'var(--indigo-light)', padding:'8px 12px', borderRadius:6, lineHeight:1.45 }}>
+      This site requires two-step login. Set it up once now; after that you sign in with your password and a code from your phone.
+    </div>
+    <TwoFactorSetup setupToken={pending.setupToken} onCancel={backToPassword}
+      onDone={data => { sessionStorage.removeItem('axsys_username'); completeLogin(data); }}/>
+  </>);
+
+  if (pending && pending.step === 'mfa') return card(
+    <form onSubmit={submitCode}>
+      <div style={{ fontSize:13.5, color:'var(--slate-600)', marginBottom:12, lineHeight:1.5 }}>
+        Open <b>Microsoft Authenticator</b> on your phone and enter the 6-digit code for AXSYS.
+      </div>
+      <div className="field">
+        <label htmlFor="login-code">Code</label>
+        <input id="login-code" name="code" value={code} onChange={e => setCode(e.target.value)}
+          inputMode="numeric" autoComplete="one-time-code" placeholder="123 456" autoFocus/>
+        <div style={{ fontSize:12, color:'var(--slate-400)', marginTop:4 }}>Lost your phone? Enter one of your backup codes instead.</div>
+      </div>
+      {codeError && (
+        <div style={{ color:'var(--rose)', fontSize:13, marginBottom:12, background:'var(--rose-light)', padding:'8px 12px', borderRadius:6 }}>{codeError}</div>
+      )}
+      <button className="primary" type="submit" style={{ width:'100%', padding:10 }} disabled={codeBusy || !code.trim()}>
+        {codeBusy ? 'Checking…' : 'Sign In'}
+      </button>
+      <div style={{ textAlign:'center', marginTop:12 }}>
+        <button type="button" onClick={backToPassword}
+          style={{ background:'none', border:'none', cursor:'pointer', color:'var(--indigo)', fontSize:13, padding:0 }}>
+          Back
+        </button>
+      </div>
+    </form>
+  );
 
   const sendReset = async () => {
     setResetMsg('');
@@ -142,9 +215,9 @@ export default function LoginScreen() {
             </div>
           )}
 
-          {loginError && (
+          {(loginError || codeError) && (
             <div style={{ color:'var(--rose)', fontSize:13, marginBottom:12, background:'var(--rose-light)', padding:'8px 12px', borderRadius:6 }}>
-              {loginError}
+              {loginError || codeError}
             </div>
           )}
 

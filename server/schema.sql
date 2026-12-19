@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS sys_users (
   role        ENUM('Admin','Operator') NOT NULL DEFAULT 'Operator',
   active      TINYINT(1) NOT NULL DEFAULT 1,
   is_system   TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'machine/service account (e.g. adapter) — hidden from user management',
+  totp_secret    VARCHAR(255) NULL COMMENT 'two-step login secret, encrypted (lib/passwordVault); set while setting up or on',
+  totp_enabled   TINYINT(1) NOT NULL DEFAULT 0,
+  totp_last_step BIGINT NULL COMMENT 'time step of the last accepted code, so a code works once',
+  totp_backup    TEXT NULL COMMENT 'JSON array of SHA-256 hashes of unused backup codes',
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );

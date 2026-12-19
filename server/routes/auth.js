@@ -6,6 +6,35 @@ const { query, execute } = require('../db');
 const { signToken, SECRET } = require('../middleware/auth');
 const { audit }    = require('../middleware/audit');
 const { sendPasswordReset } = require('../mailer');
+const twoFactor = require('../lib/twoFactor');
+
+// The session token and user record the web UI keeps after a full sign-in.
+async function signedIn(req, user, detail) {
+  await audit(req, 'Login', detail);
+  return {
+    token: signToken(user),
+    user: { id: user.id, username: user.username, name: user.full_name, role: user.role },
+  };
+}
+
+// Who is calling a /2fa endpoint: a signed-in session (Bearer), or someone between
+// password and first sign-in who must set up two-step login (body.setup_token).
+async function twoFactorCaller(req) {
+  let id = null, viaSetup = false;
+  const header = req.headers.authorization || '';
+  if (header.startsWith('Bearer ')) {
+    try { id = jwt.verify(header.slice(7), SECRET).id; } catch (_) { /* fall through */ }
+  }
+  if (!id && req.body && req.body.setup_token) {
+    const p = twoFactor.readStepToken(req.body.setup_token, 'mfa-setup');
+    if (p) { id = p.id; viaSetup = true; }
+  }
+  const user = id ? await twoFactor.loadUser(id) : null;
+  if (!user || !user.active || user.is_system) {
+    const e = new Error(viaSetup ? 'The setup has expired - sign in again' : 'Sign in first'); e.status = 401; throw e;
+  }
+  return { user, viaSetup };
+}
 
 // Base URL for emailed links: APP_URL overrides request detection (which
 // respects the X-Forwarded-* headers set by the Traefik ingress).
@@ -24,7 +53,7 @@ router.post('/login', async (req, res) => {
 
   try {
     const rows = await query(
-      'SELECT id, username, password, full_name, role, active FROM sys_users WHERE username = ?',
+      'SELECT id, username, password, full_name, role, active, is_system, totp_enabled FROM sys_users WHERE username = ?',
       [username]
     );
 
@@ -43,22 +72,80 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    const token = signToken(user);
-    await audit(req, 'Login', `${username} signed in`);
+    // Two-step login: the password alone is not enough. System accounts (the adapter) are exempt.
+    if (!user.is_system && user.totp_enabled) {
+      return res.json({ mfa_required: true, mfa_token: twoFactor.stepToken(user, 'mfa') });
+    }
+    if (!user.is_system && twoFactor.required()) {
+      await audit(req, 'Two-step login setup started', `${username} (required on this site)`);
+      return res.json({ mfa_setup_required: true, setup_token: twoFactor.stepToken(user, 'mfa-setup') });
+    }
 
-    return res.json({
-      token,
-      user: {
-        id:       user.id,
-        username: user.username,
-        name:     user.full_name,
-        role:     user.role,
-      },
-    });
+    return res.json(await signedIn(req, user, `${username} signed in`));
   } catch (err) {
     console.error('[Auth] Login error:', err);
     return res.status(500).json({ error: 'Internal server error' });
   }
+});
+
+// POST /api/auth/login/mfa  { mfa_token, code } - the second step: a code from the
+// authenticator app, or one of the user's backup codes.
+router.post('/login/mfa', async (req, res) => {
+  const p = twoFactor.readStepToken(req.body && req.body.mfa_token, 'mfa');
+  if (!p) return res.status(400).json({ error: 'The sign-in has expired - enter your password again', expired: true });
+  const user = await twoFactor.loadUser(p.id);
+  if (!user || !user.active) return res.status(400).json({ error: 'The sign-in has expired - enter your password again', expired: true });
+  const how = await twoFactor.checkCode(user, req.body.code);
+  if (!how) {
+    await audit(req, 'Login failed', `${user.username}: wrong two-step code`);
+    return res.status(400).json({ error: 'That code is not right' });
+  }
+  const left = how === 'backup' ? ` (backup code used, ${twoFactor.status(await twoFactor.loadUser(user.id)).backup_codes_left} left)` : '';
+  res.json(await signedIn(req, user, `${user.username} signed in with two-step login${left}`));
+});
+
+// GET /api/auth/2fa - this user's two-step login status.
+router.get('/2fa', async (req, res) => {
+  const { user } = await twoFactorCaller(req);
+  res.json(twoFactor.status(user));
+});
+
+// POST /api/auth/2fa/setup [{ setup_token }] - a new secret: QR code, and the key to type in by hand.
+router.post('/2fa/setup', async (req, res) => {
+  const { user } = await twoFactorCaller(req);
+  res.json(await twoFactor.beginSetup(user));
+});
+
+// POST /api/auth/2fa/enable { code [, setup_token] } - confirm with the first code from the app.
+// Returns the backup codes (shown once), and when finishing a sign-in, the session too.
+router.post('/2fa/enable', async (req, res) => {
+  const { user, viaSetup } = await twoFactorCaller(req);
+  const backup_codes = await twoFactor.finishSetup(user, req.body && req.body.code);
+  await audit(req, 'Two-step login turned on', user.username);
+  const out = { ok: true, backup_codes };
+  if (viaSetup) Object.assign(out, await signedIn(req, user, `${user.username} signed in (two-step login set up)`));
+  res.json(out);
+});
+
+// POST /api/auth/2fa/backup-codes { code } - replace the backup codes (needs a current code).
+router.post('/2fa/backup-codes', async (req, res) => {
+  const { user, viaSetup } = await twoFactorCaller(req);
+  if (viaSetup) return res.status(401).json({ error: 'Sign in first' });
+  if (!(await twoFactor.checkCode(user, req.body && req.body.code))) return res.status(400).json({ error: 'That code is not right' });
+  const backup_codes = await twoFactor.newBackupCodes(user);
+  await audit(req, 'Two-step login backup codes replaced', user.username);
+  res.json({ ok: true, backup_codes });
+});
+
+// POST /api/auth/2fa/disable { code } - turn two-step login off (not allowed when the site requires it).
+router.post('/2fa/disable', async (req, res) => {
+  const { user, viaSetup } = await twoFactorCaller(req);
+  if (viaSetup) return res.status(401).json({ error: 'Sign in first' });
+  if (twoFactor.required()) return res.status(409).json({ error: 'Two-step login is required on this site. An admin can reset it if the phone is lost.' });
+  if (!(await twoFactor.checkCode(user, req.body && req.body.code))) return res.status(400).json({ error: 'That code is not right' });
+  await twoFactor.turnOff(user.id);
+  await audit(req, 'Two-step login turned off', user.username);
+  res.json({ ok: true });
 });
 
 // POST /api/auth/forgot-password

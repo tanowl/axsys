@@ -224,7 +224,7 @@ export const HELP = {
         'The User Management and System screens are hidden from the navigation for non-Admins.',
       ] },
       { h: 'The list', items: [
-        'Columns: Username, Full Name, Email and Role. Filter and sort under any heading; the row buttons edit the user and delete it.',
+        'Columns: Username, Full Name, Email, Role and Two-step (whether the user signs in with a code from an authenticator app). Filter and sort under any heading; the row buttons edit the user and delete it.',
         'You cannot delete your own account: the bin button is disabled on your row (and refused if attempted). Deleting any other user asks to confirm.',
       ] },
       { h: 'Add / Edit User', items: [
@@ -232,6 +232,12 @@ export const HELP = {
         'Email is optional and is used for password-reset emails — leave it blank to disable email resets for that user.',
         'A new user needs a password of at least 8 characters, typed twice (Passwords do not match is shown if they differ). When editing, leave both password boxes blank to keep the existing password.',
         'The role dropdown offers Operator and Admin.',
+      ] },
+      { h: 'Two-step login', items: [
+        'Each user turns it on from the shield button in the top bar: scan the QR code with Microsoft Authenticator (or another authenticator app), type the code it shows, and save the 10 backup codes.',
+        'After that, signing in asks for the password and then the 6-digit code from the phone. A backup code works instead of a code, once each.',
+        'If the server sets REQUIRE_2FA=true, everyone must use it: anyone without it is taken through the setup right after their password, and nobody can turn it off.',
+        'Lost phone: the shield-with-a-cross button on the user\'s row resets their two-step login. They then sign in with their password and set it up again.',
       ] },
       { h: 'Password resets', items: [
         'Users reset a forgotten password from the sign-in screen: "Forgot password?" asks for a username or email address and sends a reset link to the address on the account.',

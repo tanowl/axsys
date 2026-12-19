@@ -84,6 +84,17 @@ export const auth = {
   logout:         ()                        => post('/auth/logout'),
   forgotPassword: (identifier)              => post('/auth/forgot-password', { identifier }),
   resetPassword:  (token, password)         => post('/auth/reset-password', { token, password }),
+  loginMfa:       (mfa_token, code)         => post('/auth/login/mfa', { mfa_token, code }),
+};
+
+// ── Two-step login (authenticator app) ────────────────────────
+// setup_token: only while finishing a sign-in on a site that requires two-step login.
+export const twoFactor = {
+  status:      ()                   => get('/auth/2fa'),
+  setup:       (setup_token)        => post('/auth/2fa/setup', setup_token ? { setup_token } : {}),
+  enable:      (code, setup_token)  => post('/auth/2fa/enable', setup_token ? { code, setup_token } : { code }),
+  backupCodes: (code)               => post('/auth/2fa/backup-codes', { code }),
+  disable:     (code)               => post('/auth/2fa/disable', { code }),
 };
 
 // ── Persons ───────────────────────────────────────────────────
@@ -227,6 +238,7 @@ export const sysUsers = {
   update:         (id, data)      => put(`/users/${id}`, data),
   changePassword: (id, password)  => put(`/users/${id}/password`, { password }),
   delete:         (id)            => del(`/users/${id}`),
+  reset2fa:       (id)            => post(`/users/${id}/2fa/reset`, {}),
 };
 
 // ── Settings (Wiegand formats + app parameters) ───────────────

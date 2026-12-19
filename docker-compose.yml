@@ -78,6 +78,9 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-}
       APP_URL: ${APP_URL:-}
+      # Two-step login: true = every user must use an authenticator app (set it up at next sign-in).
+      REQUIRE_2FA: ${REQUIRE_2FA:-false}
+      TOTP_ISSUER: ${TOTP_ISSUER:-AXSYS}
       ZK_ADAPTER_HOST: zkteco-adapter
       ZK_ADAPTER_PORT: "3002"
       MQTT_ADAPTER_HOST: mqtt-adapter

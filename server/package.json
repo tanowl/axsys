@@ -32,7 +32,8 @@
     "jsonwebtoken": "^9.0.2",
     "mariadb": "^3.3.1",
     "morgan": "^1.10.0",
-    "nodemailer": "^10.0.14"
+    "nodemailer": "^10.0.14",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "nodemon": "^3.1.4"

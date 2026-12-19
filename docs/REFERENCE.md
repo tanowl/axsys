@@ -83,6 +83,8 @@ committed or copied between machines.
 | `OFFLINE_ALERT_MINUTES` | `10` | |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | | Mail server for password-reset and alert emails. Empty `SMTP_HOST` disables email; reset links are then written to the API log |
 | `APP_URL` | auto | Public URL used in emailed links |
+| `REQUIRE_2FA` | `false` | `true` = every user must use two-step login (an authenticator-app code after the password); users without it set it up at their next sign-in. The adapter account is exempt. Recommended when AXSYS is reachable from the internet |
+| `TOTP_ISSUER` | `AXSYS` | Name the authenticator app shows for this site |
 | `CORS_ORIGINS` | | Only needed if another site calls the API from a browser |
 | `ACCESS_LOG_MB`, `SYSTEM_LOG_MB`, `AUDIT_LOG_MB` | `5`, `2`, `5` | Size caps per log stream, trimmed oldest-first (see [INSTALL.md §10](../INSTALL.md#10-log-retention)) |
 | `UID_PREFIX_*` | | Person-ID prefixes used by the ZKAccess personnel import |

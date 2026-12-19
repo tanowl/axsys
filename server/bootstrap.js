@@ -105,6 +105,18 @@ async function applyMigrations() {
     await pool.query("ALTER TABLE sys_users ADD COLUMN is_system TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'machine/service account — hidden from user management'");
     console.log('[DB] Migration: added sys_users.is_system');
   }
+  // Two-step login (routes/auth.js, lib/totp.js).
+  for (const [col, ddl] of [
+    ['totp_secret',    "VARCHAR(255) NULL COMMENT 'two-step login secret, encrypted (lib/passwordVault)'"],
+    ['totp_enabled',   'TINYINT(1) NOT NULL DEFAULT 0'],
+    ['totp_last_step', 'BIGINT NULL'],
+    ['totp_backup',    'TEXT NULL'],
+  ]) {
+    if (!cols.has(col)) {
+      await pool.query(`ALTER TABLE sys_users ADD COLUMN ${col} ${ddl}`);
+      console.log(`[DB] Migration: added sys_users.${col}`);
+    }
+  }
 
   // events: board-log import support (source_key makes a stored-history pull
   // idempotent; imported keeps old rows out of the live monitor feed).

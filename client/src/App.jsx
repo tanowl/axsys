@@ -4,6 +4,7 @@ import { useApi } from './hooks/useApi.js';
 import { settings as settingsApi, schedules as schedApi, doors as doorApi, persons as personsApi, devices as devicesApi } from './api.js';
 import { setSiteTz, onSiteTzChange } from './lib/siteTime.js';
 import HelpPanel from './components/HelpPanel.jsx';
+import TwoFactorModal from './components/TwoFactorModal.jsx';
 import { ErrorBoundary } from './components/ErrorBoundary.jsx';
 
 import LoginScreen      from './pages/LoginScreen.jsx';
@@ -70,6 +71,8 @@ function InnerApp() {
   }, []);
 
   const [helpOpen, setHelpOpen] = useState(false);
+
+  const [twoFactorOpen, setTwoFactorOpen] = useState(false);
 
   // Controllers that have been offline for a while (checked every 30 s).
   const [downDevices, setDownDevices] = useState([]);
@@ -161,6 +164,9 @@ function InnerApp() {
           <button className="ghost tabbar-logout" onClick={() => setHelpOpen(o => !o)} title="Help for this screen" aria-label="Help" aria-pressed={helpOpen}>
             <i className="ti ti-help-circle"/>
           </button>
+          <button className="ghost tabbar-logout" onClick={() => setTwoFactorOpen(true)} title="Two-step login" aria-label="Two-step login">
+            <i className="ti ti-shield-lock"/>
+          </button>
           <button className="ghost tabbar-logout" onClick={logout} title="Sign out">
             <i className="ti ti-logout"/>
           </button>
@@ -170,6 +176,7 @@ function InnerApp() {
       {/* Main content — now spans the full width */}
       <div className="content-area">{(screens[page] || screens.reports)}</div>
       {helpOpen && <HelpPanel page={page} onClose={() => setHelpOpen(false)}/>}
+      {twoFactorOpen && <TwoFactorModal onClose={() => setTwoFactorOpen(false)}/>}
     </div>
   );
 }

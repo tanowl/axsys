@@ -44,6 +44,13 @@ export function UserManagementScreen() {
     catch (err) { setDeleteError(err.message); }
   };
 
+  const handleReset2fa = async u => {
+    setDeleteError('');
+    if (!window.confirm(`Reset two-step login for ${u.username}? Use this when their phone is lost. Until they set it up again their password alone signs them in, unless this site requires two-step login, in which case they set it up at their next sign-in.`)) return;
+    try { await sysUsersApi.reset2fa(u.id); refetch(); }
+    catch (err) { setDeleteError(err.message); }
+  };
+
   if (!canAdmin) return (
     <div className="card card-pad" style={{textAlign:'center',color:'var(--slate-400)',padding:40}}>
       <i className="ti ti-lock" style={{fontSize:27,marginBottom:8,display:'block'}}/>
@@ -68,7 +75,7 @@ export function UserManagementScreen() {
       <div className="card">
         <TableCount t={usTT} noun="users"/>
         <table>
-          <thead><tr><SortTh t={usTT} k="username" label="Username"/><SortTh t={usTT} k="name" label="Full Name"/><SortTh t={usTT} k="email" label="Email"/><SortTh t={usTT} k="role" label="Role"/><th style={{width:100}}></th></tr></thead>
+          <thead><tr><SortTh t={usTT} k="username" label="Username"/><SortTh t={usTT} k="name" label="Full Name"/><SortTh t={usTT} k="email" label="Email"/><SortTh t={usTT} k="role" label="Role"/><th>Two-step</th><th style={{width:130}}></th></tr></thead>
           <tbody>
             {usTT.rows.map(u => (
               <tr key={u.id}>
@@ -76,8 +83,10 @@ export function UserManagementScreen() {
                 <td style={{fontWeight:500}}>{u.full_name}</td>
                 <td style={{fontSize:13,color:'var(--slate-500)'}}>{u.email || <span style={{color:'var(--slate-300)'}}>—</span>}</td>
                 <td><span className={`badge ${u.role==='Admin'?'b-indigo':'b-slate'}`}>{u.role}</span></td>
+                <td>{u.totp_enabled ? <span className="badge b-emerald"><i className="ti ti-shield-check"/> On</span> : <span className="badge b-slate">Off</span>}</td>
                 <td>
                   <div style={{display:'flex',gap:4}}>
+                    {!!u.totp_enabled && <button className="ghost xs" title="Reset two-step login (lost phone)" onClick={()=>handleReset2fa(u)}><i className="ti ti-shield-x"/></button>}
                     <button className="ghost xs" onClick={()=>{setF({...u,password:'',confirm:''});setModal(true);}}><i className="ti ti-edit"/></button>
                     <button className="ghost xs" style={{color:'var(--rose)'}} onClick={()=>handleDelete(u.id)} disabled={deleting || u.id===currentUser?.id}><i className="ti ti-trash"/></button>
                   </div>

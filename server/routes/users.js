@@ -10,7 +10,7 @@ router.get('/', requireAuth, requireAdmin, async (req, res) => {
   // System accounts (e.g. `adapter`, used by the hardware adapters) are
   // machine identities managed from .env — they must not appear in the
   // human-facing user list.
-  res.json(await query('SELECT id, username, full_name, email, role, active, created_at FROM sys_users WHERE is_system = 0 ORDER BY username'));
+  res.json(await query('SELECT id, username, full_name, email, role, active, totp_enabled, created_at FROM sys_users WHERE is_system = 0 ORDER BY username'));
 });
 
 router.post('/', requireAuth, requireAdmin, async (req, res) => {
@@ -85,6 +85,17 @@ router.post('/:id/reset-code', requireAuth, requireAdmin, async (req, res) => {
   );
   await audit(req, 'Generated password reset code', `${user.username} (expires ${expires.toISOString()})`);
   res.json({ code, expires_at: expires.toISOString() });
+});
+
+// POST /api/users/:id/2fa/reset  (admin) — turn a user's two-step login off, e.g. after a lost
+// phone. If the site requires it (REQUIRE_2FA), they set it up again at their next sign-in.
+router.post('/:id/2fa/reset', requireAuth, requireAdmin, async (req, res) => {
+  const rows = await query('SELECT id, username, is_system FROM sys_users WHERE id = ?', [req.params.id]);
+  if (!rows.length) return res.status(404).json({ error: 'User not found' });
+  if (rows[0].is_system) return res.status(403).json({ error: 'System accounts do not use two-step login' });
+  await require('../lib/twoFactor').turnOff(rows[0].id);
+  await audit(req, 'Reset two-step login', rows[0].username);
+  res.json({ ok: true });
 });
 
 router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
