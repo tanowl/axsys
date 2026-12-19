@@ -50,9 +50,9 @@ export default function LoginScreen() {
     }
   };
 
-  const card = body => (
+  const card = (body, wide = false) => (
     <div className="login-wrap">
-      <div className="login-card">
+      <div className={`login-card${wide ? ' wide' : ''}`}>
         <div className="login-logo">
           <i className="ti ti-lock-access"/>
           <span className="login-logo-text">AXSYS</span>
@@ -64,12 +64,12 @@ export default function LoginScreen() {
   );
 
   if (pending && pending.step === 'setup') return card(<>
-    <div style={{ fontSize:13, color:'var(--slate-600)', marginBottom:12, background:'var(--indigo-light)', padding:'8px 12px', borderRadius:6, lineHeight:1.45 }}>
-      This site requires two-step login. Set it up once now; after that you sign in with your password and a code from your phone.
+    <div style={{ fontSize:13, color:'var(--slate-600)', marginBottom:10, background:'var(--indigo-light)', padding:'6px 10px', borderRadius:6, lineHeight:1.4 }}>
+      This site requires two-step login. Set it up once; after that you sign in with your password and a code from your phone.
     </div>
     <TwoFactorSetup setupToken={pending.setupToken} onCancel={backToPassword}
       onDone={data => { sessionStorage.removeItem('axsys_username'); completeLogin(data); }}/>
-  </>);
+  </>, true);
 
   if (pending && pending.step === 'mfa') return card(
     <form onSubmit={submitCode}>

@@ -150,8 +150,17 @@ tbody tr:hover td{background:#f1f5fa}
 input[type=checkbox]{width:auto;cursor:pointer}
 input[type=time]{font-family:'DM Mono',monospace}
 .uid-pill{font-family:'DM Mono',monospace;font-size:13px;font-weight:500;color:var(--indigo);background:var(--indigo-light);padding:2px 8px;border-radius:4px;white-space:nowrap}
-.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#0f172a 0%,#1e1b4b 100%)}
-.login-card{background:var(--surface);border-radius:16px;padding:40px;width:380px;box-shadow:0 25px 50px rgba(0,0,0,.3)}
+.login-wrap{height:100%;overflow-y:auto;display:flex;padding:16px;background:linear-gradient(135deg,#0f172a 0%,#1e1b4b 100%)}
+.login-card{margin:auto;background:var(--surface);border-radius:16px;padding:40px;width:380px;max-width:100%;box-shadow:0 25px 50px rgba(0,0,0,.3)}
+.login-card.wide{width:540px;padding:28px 32px}
+.login-card.wide .login-logo{margin-bottom:20px}.login-card.wide .login-sub{margin-bottom:16px}
+@media (max-height:760px){.login-card{padding:24px 28px}.login-logo{margin-bottom:22px}.login-sub{margin-bottom:16px}}
+.tf-setup{display:grid;grid-template-columns:1fr auto;gap:6px 18px;align-items:center;margin-bottom:10px}
+.tf-setup ol{font-size:13px;color:var(--slate-600);line-height:1.5;margin:0;padding-left:18px}
+.tf-setup ol li+li{margin-top:4px}
+.tf-qr{text-align:center}
+.tf-qr img{display:block;margin:0 auto}
+@media (max-width:520px){.tf-setup{grid-template-columns:1fr}}
 .login-logo{display:flex;align-items:center;gap:10px;margin-bottom:28px;justify-content:center}
 .login-logo-text{font-size:18px;font-weight:700;color:var(--slate-900)}
 .login-logo i{font-size:22px;color:var(--indigo)}

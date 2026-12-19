@@ -61,19 +61,24 @@ export default function TwoFactorSetup({ setupToken = null, onDone, onCancel }) 
   return (
     <form onSubmit={confirm}>
       <div style={{ fontWeight:600, fontSize:14, marginBottom:6 }}>Set up two-step login</div>
-      <ol style={{ fontSize:13, color:'var(--slate-600)', lineHeight:1.55, margin:'0 0 10px', paddingLeft:18 }}>
-        <li>Open <b>Microsoft Authenticator</b> (or another authenticator app) on your phone.</li>
-        <li>Add an account: choose <b>Other account</b> or <b>Scan a QR code</b>, and scan this code.</li>
-        <li>Type the 6-digit code the app shows for AXSYS.</li>
-      </ol>
-      {!setup && !error && <div style={{ fontSize:13, color:'var(--slate-400)', margin:'16px 0' }}>Preparing…</div>}
-      {setup && (
-        <div style={{ textAlign:'center', marginBottom:10 }}>
-          <img src={setup.qr} alt="QR code for the authenticator app" width={200} height={200} style={{ imageRendering:'pixelated' }}/>
-          <div style={{ fontSize:12, color:'var(--slate-500)', marginTop:4 }}>Can't scan? Enter this key in the app:</div>
-          <div style={{ fontFamily:'DM Mono, monospace', fontSize:13.5, letterSpacing:.5, userSelect:'all' }}>{setup.secret}</div>
+      <div className="tf-setup">
+        <ol>
+          <li>Open <b>Microsoft Authenticator</b> (or another authenticator app) on your phone.</li>
+          <li>Add an account: choose <b>Other account</b> or <b>Scan a QR code</b>, and scan this code.</li>
+          <li>Type the 6-digit code the app shows for AXSYS below.</li>
+        </ol>
+        <div className="tf-qr">
+          {setup
+            ? <img src={setup.qr} alt="QR code for the authenticator app" width={150} height={150} style={{ imageRendering:'pixelated' }}/>
+            : !error && <div style={{ width:150, fontSize:13, color:'var(--slate-400)' }}>Preparing…</div>}
         </div>
-      )}
+        {setup && (
+          <div style={{ gridColumn:'1 / -1', fontSize:12, color:'var(--slate-500)' }}>
+            Can't scan? Enter this key in the app:{' '}
+            <span style={{ fontFamily:'DM Mono, monospace', fontSize:12.5, color:'var(--slate-700)', userSelect:'all', wordBreak:'break-all' }}>{setup.secret}</span>
+          </div>
+        )}
+      </div>
       <div className="field">
         <label htmlFor="tf-setup-code">Code from the app</label>
         <input id="tf-setup-code" name="code" value={code} onChange={e => setCode(e.target.value)}
