@@ -1,9 +1,10 @@
 'use strict';
 require('dotenv').config();
 
-const http  = require('http');
 const axios = require('axios');
 const { C3Controller } = require('./c3');
+const { createControlServer, waitConnected } = require('./controlServer');
+const { c3Routes } = require('./c3Routes');
 
 const API_URL          = process.env.AXSYS_API_URL   || 'http://127.0.0.1:3001/api';
 const ADAPTER_PORT     = parseInt(process.env.ADAPTER_PORT     || '3002');
@@ -632,306 +633,17 @@ setInterval(() => pollBoards(false), POLL_INTERVAL_MS);
 setInterval(() => pollBoards(true), A_POLL_MS);
 
 // ── Adapter control server (called by the AXSYS API) ──────────────────────
-function sendJson(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(data));
-}
-
-// Wait for a controller to be connected, up to `timeoutMs`. The variant-A
-// boards (.110) drop the session after each request, so a push arriving during
-// a disconnect window would otherwise 503 and fail. Poll for a brief connected
-// window instead of failing immediately. Resolves true if connected.
-async function waitConnected(controller, timeoutMs = 10000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (controller.connected) return true;
-    await new Promise(r => setTimeout(r, 400));
-  }
-  return controller.connected;
-}
-
-// GET /door-mode — read a door's keep-open state back from the board. Query
-// params: ?controllerSn=, &controllerIp=, &doorNumber=. Returns the live board
-// state; `keep_open` is null when the board didn't answer (fall back to the DB).
-// GET /history?controllerIp=…|controllerSn=…[&since=YYYY-MM-DD][&summary=1]
-// READ-ONLY: pulls the board's own stored transaction log (the same table ZKBio
-// downloads nightly) without touching the board's read marker or any setting.
-// Variant B is verified; variant A (single-connection boards) is unverified and needs ZKBio stopped.
-// Default response is a summary; add since= to get rows.
-async function getHistory(req, res) {
-  const q = Object.fromEntries(new URL(req.url, 'http://localhost').searchParams);
-  const controller = findController(q.controllerSn) || findController(q.controllerIp);
-  if (!controller) return sendJson(res, 404, { error: `Controller ${q.controllerSn || q.controllerIp} not configured` });
-  if (!(await waitConnected(controller))) {
-    return sendJson(res, 503, { error: `Controller ${q.controllerSn || q.controllerIp} not connected` });
-  }
-  try {
-    const started = Date.now();
-    const { records, skipped, total } = await controller.pullHistory({ timeoutMs: 30000 });
-    const since = q.since ? `${q.since} 00:00:00` : null;
-    const rows = since ? records.filter(r => r.ts >= since) : [];
-    console.log(`[History] ${controller.name}: ${records.length} records (${total} bytes, ${skipped} skipped) in ${Date.now() - started} ms`);
-    return sendJson(res, 200, {
-      controller: controller.name,
-      count: records.length,
-      skipped,
-      first: records[0]?.ts || null,
-      last: records[records.length - 1]?.ts || null,
-      since: q.since || null,
-      rows: q.summary === '1' ? undefined : rows,
-    });
-  } catch (err) {
-    console.error(`[History] ${controller.name} failed: ${err.message}`);
-    return sendJson(res, 502, { error: err.message });
-  }
-}
-
-async function getDoorMode(req, res) {
-  const { controllerSn, controllerIp, doorNumber } = Object.fromEntries(new URL(req.url, 'http://localhost').searchParams);
-  const controller = findController(controllerSn) || findController(controllerIp);
-  if (!controller) return sendJson(res, 404, { error: `Controller ${controllerSn || controllerIp} not configured` });
-  if (!(await waitConnected(controller))) {
-    return sendJson(res, 503, { error: `Controller ${controllerSn || controllerIp} not connected` });
-  }
-  const keepOpenTz = await controller.getKeepOpen(Number(doorNumber) || 1);
-  const keepOpen = keepOpenTz === null ? null : keepOpenTz > 0;
-  console.log(`[Control] Door ${doorNumber} keep-open → ${controllerSn || controllerIp} → ${keepOpenTz === null ? 'unknown/no answer' : keepOpenTz}`);
-  return sendJson(res, 200, { keep_open: keepOpen, tz: keepOpenTz });
-}
-
-// Safe by default: until ADAPTER_READ_ONLY=false is set, AXSYS cannot change anything on
-// the boards - no cards, door settings, schedules or board options, no clear. What still
-// works: door open (/unlock), monitoring, stored-log pulls (/history*) and the board clock
-// sync that runs on connect. Flip it off only once card add/delete have been tested.
+// Endpoints: c3Routes.js. Board lookup, 404 / 503 / 423, errors, /devices, /health: controlServer.js.
+// Safe by default: until ADAPTER_READ_ONLY=false is set, AXSYS cannot change anything on the
+// boards. Flip it off only once card add/delete have been tested.
 const ADAPTER_READ_ONLY = process.env.ADAPTER_READ_ONLY !== 'false';
-const WRITE_PATHS = new Set(['/door-mode', '/door-options', '/board-options', '/user', '/user/delete', '/timezone', '/clear']);
 
-const adapterServer = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://localhost');
-
-  if (ADAPTER_READ_ONLY && req.method === 'POST' && WRITE_PATHS.has(url.pathname)) {
-    req.resume();
-    console.warn(`[Control] BLOCKED POST ${url.pathname}: adapter is read-only (set ADAPTER_READ_ONLY=false to allow board writes)`);
-    return sendJson(res, 423, { error: 'ZKTeco adapter is read-only (ADAPTER_READ_ONLY); nothing was written to the board' });
-  }
-
-  // POST /unlock — open a door
-  // POST|GET /door-mode — set (POST) or read (GET) a door's normally-open state
-  // POST /door-options — program a door's access-control options (verify mode, APB, first/multi-card)
-  // POST /board-options — program board-level options (AntiPassback, InterLock)
-  // POST /user   — push a card to a board's whitelist (+ optional timezone definitions)
-  // POST /user/delete — remove a card from a board's whitelist
-  // POST /timezone — program a timezone definition (schedule → board timezone table)
-  // POST /clear  — wipe the board's user table (event records kept)
-
-  if (req.method === 'GET' && url.pathname === '/door-mode') {
-    return getDoorMode(req, res);
-  }
-
-  // GET /user?controllerIp|controllerSn=...&pin=N — read one user row back from the board (read-only)
-  if (req.method === 'GET' && url.pathname === '/user') {
-    const q = url.searchParams;
-    const controller = findController(q.get('controllerSn')) || findController(q.get('controllerIp'));
-    if (!controller) return sendJson(res, 404, { error: 'controller not configured' });
-    try {
-      const user = await controller.readUser(Number(q.get('pin')));
-      return sendJson(res, 200, { found: !!user, user });
-    } catch (err) {
-      return sendJson(res, 502, { error: err.message });
-    }
-  }
-
-  // GET /timezones?controllerIp|controllerSn=... — every schedule stored on the board (read-only)
-  if (req.method === 'GET' && url.pathname === '/timezones') {
-    const q = url.searchParams;
-    const controller = findController(q.get('controllerSn')) || findController(q.get('controllerIp'));
-    if (!controller) return sendJson(res, 404, { error: 'controller not configured' });
-    if (!(await waitConnected(controller))) return sendJson(res, 503, { error: `Controller ${controller.name} not connected` });
-    try {
-      const t = await controller.readAllTimezones();
-      return sendJson(res, 200, { controller: controller.name, complete: t.complete, timezones: t.timezones });
-    } catch (err) {
-      return sendJson(res, 502, { error: err.message });
-    }
-  }
-
-  // GET /users?controllerIp|controllerSn=... — every card and door rule stored on the board (read-only)
-  if (req.method === 'GET' && url.pathname === '/users') {
-    const q = url.searchParams;
-    const controller = findController(q.get('controllerSn')) || findController(q.get('controllerIp'));
-    if (!controller) return sendJson(res, 404, { error: 'controller not configured' });
-    if (!(await waitConnected(controller))) return sendJson(res, 503, { error: `Controller ${controller.name} not connected` });
-    try {
-      const u = await controller.readAllUsers();
-      const a = await controller.readAllAuthorize();
-      return sendJson(res, 200, { controller: controller.name, complete: u.complete && a.complete,
-        users: u.users, rules: a.rules });
-    } catch (err) {
-      return sendJson(res, 502, { error: err.message });
-    }
-  }
-
-  if (req.method === 'GET' && url.pathname === '/history') {
-    return getHistory(req, res);
-  }
-
-  // POST /history/sync {controllerIp|controllerSn, mode:'new'|'backfill'} — run a pull now (fire and forget)
-  if (req.method === 'POST' && url.pathname === '/history/sync') {
-    let body = '';
-    await new Promise(resolve => { req.on('data', c => body += c); req.on('end', resolve); });
-    let payload = {};
-    try { payload = JSON.parse(body || '{}'); } catch { return sendJson(res, 400, { error: 'invalid JSON' }); }
-    const controller = findController(payload.controllerSn) || findController(payload.controllerIp);
-    if (!controller) return sendJson(res, 404, { error: 'controller not configured' });
-    const mode = payload.mode === 'backfill' ? 'backfill' : 'new';
-    syncHistory(controller, mode, 1).catch(() => {});
-    return sendJson(res, 202, { started: mode, controller: controller.name });
-  }
-
-  if (req.method === 'POST' && (url.pathname === '/unlock' || url.pathname === '/door-mode' || url.pathname === '/door-options' || url.pathname === '/board-options' || url.pathname === '/user' || url.pathname === '/user/delete' || url.pathname === '/timezone' || url.pathname === '/clear')) {
-    let body = '';
-    await new Promise(resolve => { req.on('data', c => body += c); req.on('end', resolve); });
-    try {
-      const payload = JSON.parse(body);
-
-      if (url.pathname === '/unlock') {
-        const { controllerSn, controllerIp, doorNumber, seconds } = payload;
-        const controller = findController(controllerSn) || findController(controllerIp);
-        if (!controller) return sendJson(res, 404, { error: `Controller ${controllerSn || controllerIp} not configured` });
-        if (!(await waitConnected(controller))) {
-          return sendJson(res, 503, { error: `Controller ${controllerSn || controllerIp} not connected` });
-        }
-        const ok = await controller.openDoor(Number(doorNumber) || 1, Number(seconds) || 5);
-        console.log(`[Control] Unlock ${controllerSn} door ${doorNumber} → ${ok ? 'ok' : 'rejected'}`);
-        return sendJson(res, ok ? 200 : 400, { ok });
-      }
-
-      if (url.pathname === '/door-mode') {
-        const { controllerSn, controllerIp, doorNumber, open, tz } = payload;
-        const controller = findController(controllerSn) || findController(controllerIp);
-        if (!controller) return sendJson(res, 404, { error: `Controller ${controllerSn || controllerIp} not configured` });
-        if (!(await waitConnected(controller))) {
-          return sendJson(res, 503, { error: `Controller ${controllerSn || controllerIp} not connected` });
-        }
-        // tz: board KeepOpenTimeZone id — 1 (default) = continuous 24/7 open,
-        // N >= 2 = intraday override window for timezone N (reverts outside it).
-        const ok = await controller.setKeepOpen(Number(doorNumber) || 1, !!open, tz == null ? 1 : Number(tz));
-        console.log(`[Control] Door ${doorNumber} ${open ? `keep-open tz ${tz == null ? 1 : tz}` : 'secure'} → ${controllerSn || controllerIp} → ${ok ? 'ok' : 'rejected'}`);
-        return sendJson(res, ok ? 200 : 400, { ok });
-      }
-
-      if (url.pathname === '/door-options') {
-        // Program arbitrary door/board SET OPTIONS keys (the caller supplies the
-        // exact key names, e.g. Door1VerifyType, Door1InTimeAPB,
-        // Door1FirstCardOpenDoor, Door1MultiCardOpenDoor, AntiPassback,
-        // InterLock). Merged onto the known-good baseline so unrelated fields
-        // are not reset (see c3.js buildDoorOptions).
-        const { controllerSn, controllerIp, doorNumber, options } = payload;
-        const controller = findController(controllerSn) || findController(controllerIp);
-        if (!controller) return sendJson(res, 404, { error: `Controller ${controllerSn || controllerIp} not configured` });
-        if (!(await waitConnected(controller))) {
-          return sendJson(res, 503, { error: `Controller ${controllerSn || controllerIp} not connected` });
-        }
-        const merged = C3Controller.buildDoorOptions(Number(doorNumber) || 1, options || {});
-        const ok = await controller.setDoorOptions(merged);
-        return sendJson(res, ok ? 200 : 400, { ok });
-      }
-
-      if (url.pathname === '/board-options') {
-        // Board-wide SET OPTIONS keys (no door baseline): AntiPassback,
-        // InterLock, etc. Sent verbatim so a board-level change cannot reset a
-        // door's custom options.
-        const { controllerSn, controllerIp, options } = payload;
-        const controller = findController(controllerSn) || findController(controllerIp);
-        if (!controller) return sendJson(res, 404, { error: `Controller ${controllerSn || controllerIp} not configured` });
-        if (!(await waitConnected(controller))) {
-          return sendJson(res, 503, { error: `Controller ${controllerSn || controllerIp} not connected` });
-        }
-        const ok = await controller.setDoorOptions(options || {});
-        return sendJson(res, ok ? 200 : 400, { ok });
-      }
-
-      if (url.pathname === '/user') {
-        const { controllerSn, controllerIp, pin, name, card, privilege, password, doors, timezones, startTime, endTime } = payload;
-        const controller = findController(controllerSn) || findController(controllerIp);
-        if (!controller) return sendJson(res, 404, { error: `Controller ${controllerSn} not configured` });
-        if (!(await waitConnected(controller))) {
-          return sendJson(res, 503, { error: `Controller ${controllerSn} not connected` });
-        }
-        const ok = await controller.setUser({
-          pin: Number(pin), cardNumber: card, name: name || 'User', group: Number(privilege) || 0,
-          password: password || '',
-          startTime: Number(startTime) || 0, endTime: Number(endTime) || 0,
-          doors: Array.isArray(doors) ? doors : [],
-          timezones: Array.isArray(timezones) ? timezones : [],
-        });
-        console.log(`[Control] User ${pin} → ${controllerSn} → ${ok ? 'ok' : 'rejected'}`);
-        return sendJson(res, ok ? 200 : 400, { ok });
-      }
-
-      if (url.pathname === '/timezone') {
-        const { controllerSn, controllerIp, timezoneId, days } = payload;
-        const controller = findController(controllerSn) || findController(controllerIp);
-        if (!controller) return sendJson(res, 404, { error: `Controller ${controllerSn || controllerIp} not configured` });
-        if (!(await waitConnected(controller))) {
-          return sendJson(res, 503, { error: `Controller ${controllerSn || controllerIp} not connected` });
-        }
-        // syncTimezone returns true only on a clean board ACK (0); variant-A
-        // boards often echo/stay silent for the ASCII timezone write, which
-        // must surface as a failure so the replace report is honest.
-        const ok = await controller.syncTimezone(Number(timezoneId), days || {});
-        console.log(`[Control] Timezone ${timezoneId} → ${controllerSn || controllerIp} → ${ok ? 'ok' : 'rejected'}`);
-        return sendJson(res, ok ? 200 : 400, { ok });
-      }
-
-      if (url.pathname === '/user/delete') {
-        const { controllerSn, controllerIp, pin } = payload;
-        const controller = findController(controllerSn) || findController(controllerIp);
-        if (!controller) return sendJson(res, 404, { error: `Controller ${controllerSn || controllerIp} not configured` });
-        if (!(await waitConnected(controller))) {
-          return sendJson(res, 503, { error: `Controller ${controllerSn || controllerIp} not connected` });
-        }
-        const ok = await controller.deleteUser(Number(pin));
-        console.log(`[Control] Delete user ${pin} → ${controllerSn} → ${ok ? 'ok' : 'rejected'}`);
-        return sendJson(res, ok ? 200 : 400, { ok });
-      }
-
-      if (url.pathname === '/clear') {
-        const { controllerSn, controllerIp } = payload;
-        const controller = findController(controllerSn) || findController(controllerIp);
-        if (!controller) return sendJson(res, 404, { error: `Controller ${controllerSn || controllerIp} not configured` });
-        if (!(await waitConnected(controller))) {
-          return sendJson(res, 503, { error: `Controller ${controllerSn || controllerIp} not connected` });
-        }
-        const result = await controller.clearData();
-        console.log(`[Control] Clear ${controllerSn || controllerIp} → ${result.cleared} user(s) deleted`);
-        return sendJson(res, 200, result);
-      }
-    } catch (err) {
-      return sendJson(res, 400, { error: err.message });
-    }
-  }
-
-  // GET/POST /devices — list configured controllers and their state
-  if (url.pathname === '/devices') {
-    const list = [...controllers.values()].map(c => ({
-      name: c.name, ip: c.ip, port: c.port,
-      connected: c.connected,
-      lastSeen: c.lastSeen ? c.lastSeen.toISOString() : null,
-    }));
-    return sendJson(res, 200, list);
-  }
-
-  // GET/POST /health — liveness for the main API
-  if (url.pathname === '/health') {
-    return sendJson(res, 200, {
-      status: 'ok',
-      controllers: controllers.size,
-      connected: [...controllers.values()].filter(c => c.connected).length,
-    });
-  }
-
-  sendJson(res, 404, { error: 'Not found' });
+const adapterServer = createControlServer({
+  routes: c3Routes({ syncHistory }),
+  boards: () => controllers.values(),
+  findBoard: p => findController(p.controllerSn) || findController(p.controllerIp),
+  isReadOnly: () => ADAPTER_READ_ONLY,
+  label: 'ZKTeco',
 });
 
 // ── Main ───────────────────────────────────────────────────────────────────
@@ -1002,14 +714,7 @@ if (!process.env.ZK_ADAPTER_TEST) {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-if (process.env.ZK_ADAPTER_TEST) module.exports = { importHistory, syncHistory, toApiEvent, adapterServer, planControllers, BOARDS_ENV_ONLY };
-
-process.on('SIGINT', () => {
-  console.log('\n[C3] Shutting down…');
-  for (const c of controllers.values()) c.disconnect();
-  adapterServer.close();
-  process.exit(0);
-});
+if (process.env.ZK_ADAPTER_TEST) module.exports = { importHistory, syncHistory, toApiEvent, adapterServer, planControllers, BOARDS_ENV_ONLY, controllers };
 
 if (!process.env.ZK_ADAPTER_TEST) main().catch(err => {   // tests import the module without starting the adapter
   console.error('[C3] Fatal:', err);
