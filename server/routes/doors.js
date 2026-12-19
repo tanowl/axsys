@@ -3,8 +3,9 @@ const router = require('express').Router();
 const { query, execute } = require('../db');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
-const { zkCall } = require('../adapterClient');
 const { supports } = require('../lib/boardTypes');
+const { forDoor } = require('../lib/drivers');
+const { loadDoor } = require('../lib/lookups');
 
 // Board door VerifyType values. 4 (card only) is the captured ZKBio default and
 // is what a fresh door uses; the other two are INFERRED from the standard
@@ -18,12 +19,8 @@ const VERIFY_TYPE = { card: 4, card_pin: 3, pin: 1 };
 // reset. Offline controllers log and are retried by the next edit/replace.
 async function pushDoorOptions(doorId) {
   try {
-    const rows = await query(
-      `SELECT d.*, dev.name AS device_name, dev.ip AS device_ip, dev.type AS device_type
-       FROM doors d JOIN devices dev ON dev.id = d.device_id WHERE d.id = ?`, [doorId]);
-    if (!rows.length) return;
-    const d = rows[0];
-    if (!supports(d.device_type, 'doorOptions')) return; // no board option surface
+    const d = await loadDoor(doorId);
+    if (!d || !supports(d.device_type, 'doorOptions')) return; // no controller, or no board option surface
     const n = d.door_number;
     const options = {
       [`Door${n}VerifyType`]:        VERIFY_TYPE[d.verify_mode] != null ? VERIFY_TYPE[d.verify_mode] : 4,
@@ -34,9 +31,7 @@ async function pushDoorOptions(doorId) {
     if (d.verify_mode && d.verify_mode !== 'card') {
       console.warn(`[Doors] Door ${d.name}: verify mode '${d.verify_mode}' → board VerifyType ${options[`Door${n}VerifyType`]} (inferred, verify on hardware)`);
     }
-    const res = await zkCall('/door-options', {
-      controllerSn: d.device_name, controllerIp: d.device_ip, doorNumber: n, options,
-    });
+    const res = await forDoor(d).setDoorOptions({ doorNumber: n, options });
     if (res.status !== 200) console.error(`[Doors] door-options ${d.name} → ${d.device_name} failed (${res.status})`);
   } catch (e) {
     console.error('[Doors] door-options push failed:', e.message);

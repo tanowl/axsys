@@ -1,0 +1,164 @@
+'use strict';
+// Route-level checks that the door and device routes send the right requests to the
+// adapters through lib/drivers. The database, auth, audit and adapter transport are
+// replaced with fakes, so no MariaDB, adapter or board is needed.
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert');
+const path = require('path');
+const http = require('http');
+
+// ── fakes, installed in the require cache before any route loads ──
+const devices = new Map();   // id → devices row
+const doors   = new Map();   // id → doors row (device_id)
+const schedules = new Map(); // id → { id, days }
+const adapterCalls = [];
+let adapterReply = () => ({ status: 200, body: { ok: true } });
+
+function fakeQuery(sql, params = []) {
+  const s = sql.replace(/\s+/g, ' ');
+  if (/FROM doors d LEFT JOIN devices dev/.test(s)) {
+    const d = doors.get(Number(params[0]));
+    if (!d) return [];
+    const dev = devices.get(d.device_id) || {};
+    return [{ ...d, device_name: dev.name ?? null, device_ip: dev.ip ?? null, device_type: dev.type ?? null }];
+  }
+  if (/FROM devices WHERE id = \?/.test(s)) {
+    const dev = devices.get(Number(params[0]));
+    return dev ? [{ ...dev }] : [];
+  }
+  if (/FROM schedules WHERE id = \?/.test(s)) {
+    const sc = schedules.get(Number(params[0]));
+    return sc ? [sc] : [];
+  }
+  return [];   // UPDATEs and anything else
+}
+
+function stub(rel, exports) {
+  const file = require.resolve(path.join('..', rel));
+  require.cache[file] = { id: file, filename: file, loaded: true, exports };
+}
+stub('db', { query: async (...a) => fakeQuery(...a), execute: async () => ({ affectedRows: 1, insertId: 1 }), transaction: async fn => fn({}), pool: { end: async () => {} } });
+stub('middleware/auth', { requireAuth: (req, _res, next) => { req.user = { id: 1, username: 'test', role: 'Admin' }; next(); }, requireAdmin: (_q, _s, n) => n(), signToken: () => '', SECRET: 'x' });
+stub('middleware/audit', { audit: async () => {} });
+const record = adapter => async (p, body, method = 'POST', timeoutMs) => {
+  adapterCalls.push({ adapter, path: p, body, method, timeoutMs });
+  return adapterReply({ adapter, path: p, body, method });
+};
+stub('adapterClient', { zkCall: record('zk'), mqttCall: record('mqtt'), callAdapter: async () => { throw new Error('use lib/drivers'); } });
+
+let server, base;
+before(async () => {
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/devices', require('../routes/devices'));
+  app.use('/api/doors', require('../routes/doorcontrol'));
+  server = http.createServer(app);
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${server.address().port}/api`;
+});
+after(() => new Promise(r => server.close(r)));
+
+beforeEach(() => {
+  adapterCalls.length = 0;
+  adapterReply = () => ({ status: 200, body: { ok: true } });
+  devices.clear(); doors.clear(); schedules.clear();
+  devices.set(1, { id: 1, name: 'Gate', ip: '10.0.0.5', type: 'C3-200' });
+  devices.set(2, { id: 2, name: 'Pool relay', ip: 'mqtt://x', type: 'MQTT' });
+  devices.set(3, { id: 3, name: 'Reader', ip: '10.0.0.9', type: 'OSDP' });
+  doors.set(10, { id: 10, name: 'Front gate', door_number: 2, device_id: 1 });
+  doors.set(20, { id: 20, name: 'Pool', door_number: 1, device_id: 2 });
+  doors.set(30, { id: 30, name: 'Loose door', door_number: 1, device_id: null });
+  schedules.set(5, { id: 5, days: { Mon: { enabled: true, start: '08:00', end: '17:00' } } });
+});
+
+async function call(method, p, body) {
+  const res = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+test('unlock a ZKTeco door: board target and port number', async () => {
+  const r = await call('POST', '/doors/10/unlock', { seconds: 8 });
+  assert.equal(r.status, 200);
+  assert.deepEqual(adapterCalls, [{ adapter: 'zk', path: '/unlock', method: 'POST', timeoutMs: undefined,
+    body: { controllerSn: 'Gate', controllerIp: '10.0.0.5', doorNumber: 2, seconds: 8 } }]);
+});
+
+test('unlock an MQTT door: by door name, through the MQTT adapter', async () => {
+  const r = await call('POST', '/doors/20/unlock', {});
+  assert.equal(r.status, 200);
+  assert.deepEqual(adapterCalls.map(c => [c.adapter, c.path, c.body]), [['mqtt', '/unlock', { doorName: 'Pool', seconds: 5 }]]);
+});
+
+test('unlock a door with no controller: refused, nothing sent', async () => {
+  const r = await call('POST', '/doors/30/unlock', {});
+  assert.equal(r.status, 422);
+  assert.equal(adapterCalls.length, 0);
+});
+
+test('an adapter error is passed through', async () => {
+  adapterReply = () => ({ status: 503, body: { error: 'Controller Gate not connected' } });
+  const r = await call('POST', '/doors/10/unlock', {});
+  assert.equal(r.status, 503);
+  assert.equal(r.body.error, 'Controller Gate not connected');
+});
+
+test('intraday keep-open writes the time zone first, then the door mode', async () => {
+  const r = await call('POST', '/doors/10/mode', { open: true, tz: 5 });
+  assert.equal(r.status, 200);
+  assert.deepEqual(adapterCalls.map(c => c.path), ['/timezone', '/door-mode']);
+  assert.equal(adapterCalls[0].body.timezoneId, 5);
+  assert.deepEqual(adapterCalls[1].body, { controllerSn: 'Gate', controllerIp: '10.0.0.5', doorNumber: 2, open: true, tz: 5 });
+});
+
+test('secure a door: door mode tz 0', async () => {
+  await call('POST', '/doors/10/mode', { open: false });
+  assert.deepEqual(adapterCalls[0].body, { controllerSn: 'Gate', controllerIp: '10.0.0.5', doorNumber: 2, open: false, tz: 0 });
+});
+
+test('keep-open on an MQTT door is refused without calling an adapter', async () => {
+  const r = await call('POST', '/doors/20/mode', { open: true });
+  assert.equal(r.status, 422);
+  assert.equal(adapterCalls.length, 0);
+});
+
+test('read door mode: ZKTeco is asked, MQTT is not', async () => {
+  adapterReply = () => ({ status: 200, body: { keep_open: true, tz: 1 } });
+  const zk = await call('GET', '/doors/10/mode');
+  assert.deepEqual(zk.body, { door: 'Front gate', keep_open: true, tz: 1 });
+  assert.equal(adapterCalls[0].path, '/door-mode?controllerSn=Gate&controllerIp=10.0.0.5&doorNumber=2');
+  const mq = await call('GET', '/doors/20/mode');
+  assert.deepEqual(mq.body, { door: 'Pool', keep_open: null, tz: null });
+  assert.equal(adapterCalls.length, 1);
+});
+
+test('device types list', async () => {
+  const r = await call('GET', '/devices/types');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.map(t => t.type), ['C3-400', 'C3-200', 'C3-100', 'MQTT', 'OSDP']);
+});
+
+test('clear a C3-200 board: wipe with the long timeout', async () => {
+  adapterReply = () => ({ status: 200, body: { cleared: 4, rulesCleared: 9 } });
+  const r = await call('POST', '/devices/1/clear', {});
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { ok: true, cleared: 4, rulesCleared: 9 });
+  assert.equal(adapterCalls[0].path, '/clear');
+  assert.equal(adapterCalls[0].timeoutMs, 10 * 60 * 1000);
+});
+
+test('board-only actions are refused for MQTT and OSDP devices', async () => {
+  for (const id of [2, 3]) {
+    for (const [m, p] of [['POST', 'clear'], ['GET', 'check'], ['POST', 'replace'], ['POST', 'sync/check'], ['GET', 'sync/plan']]) {
+      const r = await call(m, `/devices/${id}/${p}`, m === 'GET' ? undefined : {});
+      assert.equal(r.status, 400, `${m} ${p} on device ${id}`);
+    }
+  }
+  assert.equal(adapterCalls.length, 0);
+  assert.equal((await call('POST', '/devices/99/clear', {})).status, 404);
+});
+
+test('a new device must be a supported model', async () => {
+  assert.equal((await call('POST', '/devices', { name: 'X', ip: '1.2.3.4', type: 'OSDP' })).status, 400);
+  assert.equal((await call('POST', '/devices', { name: 'X', ip: '1.2.3.4', type: 'C3-999' })).status, 400);
+});

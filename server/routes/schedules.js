@@ -3,13 +3,13 @@ const router = require('express').Router();
 const { query, execute } = require('../db');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
-const { zkCall } = require('../adapterClient');
+const { forDevice, errorOf } = require('../lib/drivers');
 const { isFullTimeSchedule } = require('./settings');
 const { typesWith, placeholders } = require('../lib/boardTypes');
 const SCHEDULE_TYPES = typesWith('schedules');
 
 // ── Schedule → board timezone sync ──────────────────────────────────────────
-// Program a schedule's timezone definition onto every C3-400 board that grants
+// Program a schedule's timezone definition onto every board that grants
 // a door under it. userauthorize rows reference timezones by id, so once the
 // board's timezone table is updated, existing access rules use the new
 // definition immediately — no card re-push is needed. 24/7 schedules map to
@@ -22,7 +22,7 @@ async function syncScheduleToBoards(schedule) {
   }
 
   const devices = await query(`
-    SELECT DISTINCT dev.name, dev.ip
+    SELECT DISTINCT dev.name, dev.ip, dev.type
     FROM access_rules ar
     JOIN doors d     ON d.id = ar.door_id
     JOIN devices dev ON dev.id = d.device_id
@@ -33,7 +33,7 @@ async function syncScheduleToBoards(schedule) {
   }
 
   const results = await Promise.allSettled(devices.map(dev =>
-    zkCall('/timezone', { controllerSn: dev.name, controllerIp: dev.ip, timezoneId, days: schedule.days })
+    forDevice(dev).writeTimezone({ timezoneId, days: schedule.days })
   ));
   const pushed = [], failed = [];
   results.forEach((r, i) => {
@@ -41,8 +41,7 @@ async function syncScheduleToBoards(schedule) {
     if (r.status === 'fulfilled' && r.value.status === 200) {
       pushed.push(dev.name);
     } else {
-      const reason = r.status === 'rejected' ? r.reason.message
-        : (r.value.body && r.value.body.error) || `HTTP ${r.value.status}`;
+      const reason = r.status === 'rejected' ? r.reason.message : errorOf(r.value);
       failed.push({ name: dev.name, reason });
     }
   });
@@ -97,7 +96,7 @@ router.put('/:id', requireAuth, async (req, res) => {
 });
 
 // POST /api/schedules/:id/sync — push this schedule's timezone definition to
-// every C3-400 board that grants a door under it (admin). Run on demand, e.g.
+// every board that grants a door under it (admin). Run on demand, e.g.
 // after a bulk change or to repair a board that was offline during an edit.
 router.post('/:id/sync', requireAuth, requireAdmin, async (req, res) => {
   try {

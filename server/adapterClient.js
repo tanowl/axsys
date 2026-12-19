@@ -11,6 +11,10 @@
  *
  * All calls return { status, body } where body is the parsed JSON (or the raw
  * text if the adapter answered with non-JSON).
+ *
+ * Do not call this from routes or libs: go through the board driver
+ * (lib/drivers: forDevice(dev).unlock(...), .writeCard(...), ...), which is the
+ * one place that knows each adapter's paths, parameters and timeouts.
  */
 
 const http = require('http');

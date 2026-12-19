@@ -8,12 +8,11 @@ const fs = require('fs');
 const { query } = require('../db');
 const { desiredBoardUsers } = require('../lib/boardProvision');
 const { classify } = require('../lib/boardCleanup');
-const { callAdapter, ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, zkCall } = require('../adapterClient');
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const { forDevice, withRetry } = require('../lib/drivers');
 const protect = new Set((process.env.SYNC_PROTECT_PINS || '').split(',').map(s => s.trim()).filter(Boolean));
 
 async function fresh(dev) {
-  const r = await callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, `/users?controllerSn=${encodeURIComponent(dev.name)}`, null, 'GET', 90000);
+  const r = await forDevice(dev).readCards({ timeoutMs: 90000 });
   if (r.status !== 200 || r.body.complete === false) throw new Error('the board read failed or was incomplete; nothing changed');
   const desired = await desiredBoardUsers(dev.id);
   if (!desired.length) throw new Error('AXSYS holds no cards for this board; nothing changed');
@@ -24,8 +23,10 @@ async function fresh(dev) {
 (async () => {
   const [mode, name, ...rest] = process.argv.slice(2);
   if (!['report', 'apply'].includes(mode) || !name) { console.log('usage: boardCleanup.js report|apply "<board name>" [--limit N]'); process.exit(2); }
-  const dev = (await query('SELECT id, name, ip FROM devices WHERE name = ?', [name]))[0];
+  const dev = (await query('SELECT id, name, ip, type FROM devices WHERE name = ?', [name]))[0];
   if (!dev) throw new Error(`no board called ${name}`);
+  const board = forDevice(dev);
+  if (!board || board.family !== 'zkteco') throw new Error(`${name} is not a ZKTeco board`);
   const file = `/tmp/cleanup-${dev.id}.json`;
   const f = await fresh(dev);
   const all = [...f.cls.inert, ...f.cls.orphan];
@@ -43,9 +44,7 @@ async function fresh(dev) {
   for (let i = 0; i < todo.length; i += 10) {
     for (const x of todo.slice(i, i + 10)) {
       try {
-        let ok = false;
-        for (let t = 0; t < 3 && !ok; t++) { const r = await zkCall('/user/delete', { controllerSn: dev.name, controllerIp: dev.ip, pin: Number(x.pin) }); if (r.status === 423) throw new Error('adapter is read-only (ADAPTER_READ_ONLY)'); ok = r.status === 200; if (!ok) await sleep(2000); }
-        if (!ok) throw new Error('delete not accepted');
+        await withRetry(() => board.deleteCard(x.pin));   // throws a read-only error at once, else after 3 tries
         done++; fails = 0;
       } catch (e) { fails++; console.log(`  FAILED ${x.kind} ${x.pin}: ${e.message}`); if (/read-only/.test(e.message) || fails >= 3) { console.log('stopping'); process.exit(1); } }
     }

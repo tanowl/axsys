@@ -4,9 +4,7 @@
 // stored in device_sync and shown on Devices & Doors. This NEVER writes to a board.
 // Runs every SYNC_CHECK_MINUTES (default 30) and shortly after a controller comes online.
 const { query, execute } = require('../db');
-const { callAdapter, ZK_ADAPTER_HOST, ZK_ADAPTER_PORT } = require('../adapterClient');
-// Reading a whole board can queue behind other work at the adapter, so reads get a long timeout.
-const zkRead = path => callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, path, null, 'GET', 60000);
+const { forDevice, errorOf } = require('./drivers');
 const { diffBoard } = require('./boardDrift');
 
 const { isZk } = require('./boardTypes');
@@ -19,8 +17,8 @@ async function checkDevice(dev) {
   running.add(dev.id);
   const rec = { device_id: dev.id, ok: 0, error: null, read_complete: 1, board_cards: 0, axsys_cards: 0, n_missing: 0, n_extra: 0, n_mismatched: 0, n_idle: 0, details: null };
   try {
-    const r = await zkRead(`/users?controllerSn=${encodeURIComponent(dev.name)}&controllerIp=${encodeURIComponent(dev.ip || '')}`);
-    if (r.status !== 200) throw new Error((r.body && r.body.error) || `adapter returned HTTP ${r.status}`);
+    const r = await forDevice(dev).readCards();
+    if (r.status !== 200) throw new Error(errorOf(r));
     const { desiredBoardUsers } = require('./boardProvision');
     const desired = await desiredBoardUsers(dev.id);
     const users = r.body.users || [];

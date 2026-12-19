@@ -4,11 +4,24 @@ const { query, execute } = require('../db');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit } = require('../middleware/audit');
 const { getParameter } = require('./settings');
-const { zkCall } = require('../adapterClient');
+const { forDevice, errorOf } = require('../lib/drivers');
+const { loadDevice } = require('../lib/lookups');
 const { encryptSecret, decryptSecret } = require('../lib/passwordVault');
 
 const boardTypes = require('../lib/boardTypes');
 const isZkType = boardTypes.isZk;
+
+// The device for a board action (feature from lib/boardTypes): sends the 404 / 400 and
+// returns null when the device is missing or its model cannot do it.
+async function boardFor(req, res, feature, what, cols = 'id, name, ip, type') {
+  const dev = await loadDevice(req.params.id, cols);
+  if (!dev) { res.status(404).json({ error: 'Device not found' }); return null; }
+  if (!boardTypes.supports(dev.type, feature)) {
+    res.status(400).json({ error: `${what} is not supported for ${dev.type} devices` });
+    return null;
+  }
+  return dev;
+}
 
 // The type a create/update may store: a known model, and a supported one unless the
 // device already has it (an old row of a model AXSYS cannot drive can still be edited).
@@ -92,10 +105,7 @@ async function pushBoardOptions(deviceId) {
     const rows = await query('SELECT name, ip, type, anti_passback, interlock FROM devices WHERE id = ?', [deviceId]);
     if (!rows.length || !boardTypes.supports(rows[0].type, 'boardOptions')) return;
     const d = rows[0];
-    const res = await zkCall('/board-options', {
-      controllerSn: d.name, controllerIp: d.ip,
-      options: { AntiPassback: d.anti_passback ? 1 : 0, InterLock: d.interlock ? 1 : 0 },
-    });
+    const res = await forDevice(d).setBoardOptions({ AntiPassback: d.anti_passback ? 1 : 0, InterLock: d.interlock ? 1 : 0 });
     if (res.status !== 200) console.error(`[Devices] board options ${d.name} failed (${res.status})`);
   } catch (e) {
     console.error('[Devices] board options push failed:', e.message);
@@ -195,12 +205,12 @@ router.post('/', requireAuth, requireAdmin, async (req, res) => {
     let cleared = null;
     if (clear && boardTypes.supports(devType, 'wipe')) {
       try {
-        const result = await zkCall('/clear', { controllerSn: name, controllerIp: ip });
+        const result = await forDevice({ name, ip, type: devType }).wipe();
         if (result.status === 200) {
           cleared = (result.body && result.body.cleared != null) ? result.body.cleared : 0;
         } else {
           await execute('DELETE FROM devices WHERE id=?', [deviceId]);
-          const msg = (result.body && result.body.error) || `adapter returned HTTP ${result.status}`;
+          const msg = errorOf(result);
           return res.status(result.status).json({ error: `Clear data failed on ${name}: ${msg}` });
         }
       } catch (e) {
@@ -284,13 +294,9 @@ router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
 // or the board was not reachable yet.
 router.post('/:id/clear', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const rows = await query('SELECT name, ip, type FROM devices WHERE id=?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
-    const dev = rows[0];
-    if (!isZkType(dev.type)) {
-      return res.status(400).json({ error: `Clear data is only supported for ZKTeco controllers (${dev.type} is not one)` });
-    }
-    const result = await zkCall('/clear', { controllerSn: dev.name, controllerIp: dev.ip }, 'POST', 10 * 60 * 1000); // a wipe can take minutes
+    const dev = await boardFor(req, res, 'wipe', 'Clear data');
+    if (!dev) return;
+    const result = await forDevice(dev).wipe();
     if (result.status !== 200) {
       return res.status(result.status).json(result.body || { error: 'Clear data failed' });
     }
@@ -318,13 +324,10 @@ const replaceJobs = new Map(); // job id -> { deviceId, state: running|done|fail
 router.post('/:id/replace', requireAuth, requireAdmin, async (req, res) => {
   try {
     const deviceId = Number(req.params.id);
-    const rows = await query('SELECT name, ip, type FROM devices WHERE id=?', [deviceId]);
-    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
-    if (!isZkType(rows[0].type)) {
-      return res.status(400).json({ error: `Replace board is only supported for ZKTeco controllers (${rows[0].type} is not one)` });
-    }
+    const dev = await boardFor(req, res, 'replace', 'Replace board');
+    if (!dev) return;
     for (const j of replaceJobs.values()) {
-      if (j.deviceId === deviceId && j.state === 'running') return res.status(409).json({ error: `Replace board is already running on ${rows[0].name}`, job: j.id });
+      if (j.deviceId === deviceId && j.state === 'running') return res.status(409).json({ error: `Replace board is already running on ${dev.name}`, job: j.id });
     }
     // Forget finished jobs after an hour so the map can't grow without bound.
     for (const [id, j] of replaceJobs) if (j.finished && Date.now() - j.finished > 3600e3) replaceJobs.delete(id);
@@ -335,7 +338,7 @@ router.post('/:id/replace', requireAuth, requireAdmin, async (req, res) => {
     provisionDevice(deviceId, { clear: !!req.body?.clear, onProgress: p => { job.progress = p; } })
       .then(async report => {
         Object.assign(job, { state: 'done', report, finished: Date.now() });
-        await audit(req, 'Replaced board', `${rows[0].name} (${rows[0].ip})${req.body?.clear ? ' — wiped first' : ''} — ${report.ok ? 'ok' : 'with failures'}`).catch(() => {});
+        await audit(req, 'Replaced board', `${dev.name} (${dev.ip})${req.body?.clear ? ' — wiped first' : ''} — ${report.ok ? 'ok' : 'with failures'}`).catch(() => {});
       })
       .catch(e => {
         console.error('[Devices] Replace board error:', e.message);
@@ -360,12 +363,10 @@ router.get('/replace-jobs/:job', requireAuth, requireAdmin, (req, res) => {
 // differences in card number, dates or door access. Nothing is written to the board.
 router.get('/:id/check', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const rows = await query('SELECT name, ip, type FROM devices WHERE id=?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
-    const dev = rows[0];
-    if (!isZkType(dev.type)) return res.status(400).json({ error: `Board check is only supported for ZKTeco controllers (${dev.type} is not one)` });
-    const r = await zkCall(`/users?controllerSn=${encodeURIComponent(dev.name)}&controllerIp=${encodeURIComponent(dev.ip || '')}`, null, 'GET');
-    if (r.status !== 200) return res.status(r.status === 404 ? 404 : 502).json({ error: (r.body && r.body.error) || `adapter returned HTTP ${r.status}` });
+    const dev = await boardFor(req, res, 'check', 'Board check');
+    if (!dev) return;
+    const r = await forDevice(dev).readCards();
+    if (r.status !== 200) return res.status(r.status === 404 ? 404 : 502).json({ error: errorOf(r) });
     const { diffBoard } = require('../lib/boardDrift');
     const { desiredBoardUsers } = require('../lib/boardProvision');
     const desired = await desiredBoardUsers(Number(req.params.id));
@@ -394,10 +395,9 @@ router.get('/:id/sync', requireAuth, requireAdmin, async (req, res) => {
 // POST /api/devices/:id/sync/check — compare this board with AXSYS now (read-only).
 router.post('/:id/sync/check', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const rows = await query('SELECT id, name, ip, type FROM devices WHERE id = ?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
-    if (!isZkType(rows[0].type)) return res.status(400).json({ error: 'Only ZKTeco controllers can be compared' });
-    const rec = await require('../lib/syncMonitor').checkDevice(rows[0]);
+    const dev = await boardFor(req, res, 'check', 'Board check');
+    if (!dev) return;
+    const rec = await require('../lib/syncMonitor').checkDevice(dev);
     res.json({ ok: !!(rec && rec.ok), error: rec ? rec.error : 'A check is already running' });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -405,12 +405,11 @@ router.post('/:id/sync/check', requireAuth, requireAdmin, async (req, res) => {
 // GET /api/devices/:id/sync/plan — what AXSYS would change on this board (nothing is written).
 router.get('/:id/sync/plan', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const rows = await query('SELECT id, name, ip, type, sync_apply FROM devices WHERE id = ?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
-    if (!isZkType(rows[0].type)) return res.status(400).json({ error: 'Only ZKTeco controllers can be synced' });
+    const dev = await boardFor(req, res, 'cards', 'Board sync', 'id, name, ip, type, sync_apply');
+    if (!dev) return;
     const only = req.query.pins ? String(req.query.pins).split(',').map(x => x.trim()).filter(Boolean) : null;
-    const p = await require('../lib/syncApply').preview(rows[0], only);
-    res.json({ device: rows[0].name, auto: !!rows[0].sync_apply, ...p });
+    const p = await require('../lib/syncApply').preview(dev, only);
+    res.json({ device: dev.name, auto: !!dev.sync_apply, ...p });
   } catch (e) { res.status(503).json({ error: String(e.message || e) }); }
 });
 
@@ -418,12 +417,11 @@ router.get('/:id/sync/plan', requireAuth, requireAdmin, async (req, res) => {
 router.post('/:id/sync/apply', requireAuth, requireAdmin, async (req, res) => {
   try {
     if (!req.body || req.body.confirm !== true) return res.status(400).json({ error: 'Send { confirm: true } to apply the changes' });
-    const rows = await query('SELECT id, name, ip, type FROM devices WHERE id = ?', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ error: 'Device not found' });
-    if (!isZkType(rows[0].type)) return res.status(400).json({ error: 'Only ZKTeco controllers can be synced' });
+    const dev = await boardFor(req, res, 'cards', 'Board sync');
+    if (!dev) return;
     const only = Array.isArray(req.body.pins) && req.body.pins.length ? req.body.pins.map(String) : null;
-    const out = await require('../lib/syncApply').applyDevice(rows[0], { mode: 'manual', only });
-    await audit(req, 'Board sync', `${rows[0].name}: ${out.applied} applied, ${out.failed} failed${out.error ? ' - ' + out.error : ''}`);
+    const out = await require('../lib/syncApply').applyDevice(dev, { mode: 'manual', only });
+    await audit(req, 'Board sync', `${dev.name}: ${out.applied} applied, ${out.failed} failed${out.error ? ' - ' + out.error : ''}`);
     res.json(out);
   } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
 });

@@ -10,11 +10,11 @@
 //   3. users (every active card whose person holds a door on the board, with
 //      its per-card pin and per-door userauthorize rows)
 //
-// Purely server-side; talks to the zkteco adapter over REST (zkCall), so the
+// Purely server-side; talks to the board through its driver (lib/drivers), so the
 // same code path drives `POST /api/devices/:id/replace` and the manual
 // `sync_cards.js` re-push.
 // ─────────────────────────────────────────────────────────────────────────────
-const { zkCall } = require('../adapterClient');
+const { forDevice, forDoor, errorOf } = require('./drivers');
 const { isFullTimeSchedule } = require('../routes/settings');
 const { validityWindow } = require('./zkTime');
 const { typesWith, placeholders } = require('./boardTypes');
@@ -26,7 +26,7 @@ const DOOR_OPTION_TYPES = typesWith('doorOptions');
 async function deviceDoors(deviceId) {
   return require('../db').query(`
     SELECT d.id, d.name, d.door_number, d.authorize_door_id, d.keep_open, d.keep_open_tz,
-           dev.name AS device_name, dev.ip AS device_ip
+           dev.name AS device_name, dev.ip AS device_ip, dev.type AS device_type
     FROM doors d
     JOIN devices dev ON dev.id = d.device_id
     WHERE d.device_id = ? AND dev.type IN (${placeholders(DOOR_OPTION_TYPES)})
@@ -41,9 +41,7 @@ async function deviceDoors(deviceId) {
 async function provisionDoorOptions(doors) {
   const results = [];
   for (const d of doors) {
-    const res = await zkCall('/door-mode', {
-      controllerSn: d.device_name || d.device_ip,
-      controllerIp: d.device_ip,
+    const res = await forDoor(d).setDoorMode({
       doorNumber:   d.door_number,
       open:         !!d.keep_open,
       // Board KeepOpenTimeZone: 1 = continuous 24/7, schedule id = intraday window
@@ -53,7 +51,7 @@ async function provisionDoorOptions(doors) {
       door: d.name, doorNumber: d.door_number, keep_open: !!d.keep_open,
       keep_open_tz: d.keep_open_tz || null,
       ok: res.status === 200,
-      error: res.status === 200 ? null : (res.body && res.body.error) || `HTTP ${res.status}`,
+      error: errorOf(res),
     });
   }
   return results;
@@ -209,15 +207,14 @@ async function desiredBoardUsers(deviceId) {
 }
 
 async function provisionUsers(deviceId, onProgress = () => {}) {
-  const device = (await require('../db').query('SELECT name, ip FROM devices WHERE id = ?', [deviceId]))[0];
+  const device = (await require('../db').query('SELECT name, ip, type FROM devices WHERE id = ?', [deviceId]))[0];
   if (!device) throw new Error(`device ${deviceId} not found`);
+  const board = forDevice(device);
   const results = [];
   const wanted = await desiredBoardUsers(deviceId);
   onProgress({ stage: 'cards', done: 0, total: wanted.length });
   for (const u of wanted) {
-    const res = await zkCall('/user', {
-      controllerSn: device.name,
-      controllerIp: device.ip,
+    const res = await board.writeCard({
       pin: u.pin,
       name: `Token ${u.tokenId}`,
       card: u.card,
@@ -231,7 +228,7 @@ async function provisionUsers(deviceId, onProgress = () => {}) {
     results.push({
       card: u.card, pin: u.pin, person_id: u.personId,
       ok: res.status === 200,
-      error: res.status === 200 ? null : (res.body && res.body.error) || `HTTP ${res.status}`,
+      error: errorOf(res),
     });
     onProgress({ stage: 'cards', done: results.length, total: wanted.length });
   }
@@ -241,12 +238,10 @@ async function provisionUsers(deviceId, onProgress = () => {}) {
 // Compare the board's card table with the cards just pushed. Returns
 // { ok, boardCards, checked, missing: [{ card, pin }], wrong: [{ card, pin, boardCard }], error }.
 async function verifyUsers(device, pushed) {
-  const { callAdapter, ZK_ADAPTER_HOST, ZK_ADAPTER_PORT } = require('../adapterClient');
   const out = { ok: false, boardCards: null, checked: 0, missing: [], wrong: [], error: null };
   try {
-    const q = `controllerSn=${encodeURIComponent(device.name)}&controllerIp=${encodeURIComponent(device.ip || '')}`;
-    const r = await callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, `/users?${q}`, null, 'GET', 60000);
-    if (r.status !== 200) throw new Error((r.body && r.body.error) || `adapter returned HTTP ${r.status}`);
+    const r = await forDevice(device).readCards();
+    if (r.status !== 200) throw new Error(errorOf(r));
     if (r.body.complete === false) throw new Error('the board returned only part of its card table');
     const onBoard = new Map((r.body.users || []).map(u => [String(u.pin), u]));
     out.boardCards = onBoard.size;
@@ -276,12 +271,12 @@ async function provisionDevice(deviceId, { clear = false, onProgress = () => {} 
 
   if (clear) {
     onProgress({ stage: 'wipe' });
-    // A wipe deletes and re-checks every card and door rule: minutes on a busy board, not seconds.
-    const res = await zkCall('/clear', { controllerSn: device.name, controllerIp: device.ip }, 'POST', 10 * 60 * 1000);
+    // A wipe deletes and re-checks every card and door rule: minutes on a busy board (the driver allows for it).
+    const res = await forDevice(device).wipe();
     report.steps.clear = {
       ok: res.status === 200,
       cleared: (res.body && res.body.cleared != null) ? res.body.cleared : null,
-      error: res.status === 200 ? null : (res.body && res.body.error) || `HTTP ${res.status}`,
+      error: errorOf(res),
     };
   }
 
@@ -296,14 +291,11 @@ async function provisionDevice(deviceId, { clear = false, onProgress = () => {} 
   const tzRows = await deviceTimezones(deviceId);
   report.steps.timezones = [];
   for (const t of tzRows) {
-    const res = await zkCall('/timezone', {
-      controllerSn: device.name, controllerIp: device.ip,
-      timezoneId: t.timezoneId, days: t.days,
-    });
+    const res = await forDevice(device).writeTimezone({ timezoneId: t.timezoneId, days: t.days });
     report.steps.timezones.push({
       timezoneId: t.timezoneId,
       ok: res.status === 200,
-      error: res.status === 200 ? null : (res.body && res.body.error) || `HTTP ${res.status}`,
+      error: errorOf(res),
     });
   }
 

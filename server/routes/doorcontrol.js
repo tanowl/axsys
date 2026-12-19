@@ -3,7 +3,9 @@ const router = require('express').Router();
 const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { audit }       = require('../middleware/audit');
 const { query }       = require('../db');
-const { zkCall, mqttCall } = require('../adapterClient');
+const { forDoor, mqttStates } = require('../lib/drivers');
+const { supports }    = require('../lib/boardTypes');
+const { loadDoor }    = require('../lib/lookups');
 const { isFullTimeSchedule } = require('./settings');
 
 // POST /api/doors/:id/unlock
@@ -14,31 +16,13 @@ router.post('/:id/unlock', requireAuth, async (req, res) => {
   const seconds = Number(req.body?.seconds) || 5;
 
   try {
-    // Get door info
-    const rows = await query(
-      `SELECT d.*, dev.name AS device_name, dev.type AS device_type, 
-       dev.ip AS device_ip
-       FROM doors d LEFT JOIN devices dev ON dev.id = d.device_id WHERE d.id = ?`,
-      [doorId]
-    );
-    if (!rows.length) return res.status(404).json({ error: 'Door not found' });
-    const door = rows[0];
+    const door = await loadDoor(doorId);
+    if (!door) return res.status(404).json({ error: 'Door not found' });
+    const board = forDoor(door);
+    if (!board) return res.status(422).json({ error: `${door.name} has no controller AXSYS can open it with` });
 
-    let result;
-
-    if (door.device_type === 'MQTT') {
-      // Route to MQTT adapter
-      result = await mqttCall('/unlock', { doorName: door.name, seconds });
-    } else {
-      // Route to ZK adapter — pass controller name AND ip so it can match
-      // even if the AXSYS device name differs from the CONTROLLERS entry.
-      result = await zkCall('/unlock', {
-        controllerSn: door.device_name || door.device_ip,
-        controllerIp: door.device_ip,
-        doorNumber:   door.door_number,
-        seconds,
-      });
-    }
+    // ZKTeco boards open by port number, MQTT relays by door name.
+    const result = await board.unlock({ doorNumber: door.door_number, doorName: door.name, seconds });
 
     if (result.status === 200) {
       await audit(req, 'Remote unlock', `${door.name} (id:${doorId})${seconds > 5 ? ` · ${seconds}s timed open` : ''}`);
@@ -69,25 +53,13 @@ router.post('/:id/mode', requireAuth, requireAdmin, async (req, res) => {
   }
 
   try {
-    const rows = await query(
-      `SELECT d.*, dev.name AS device_name, dev.type AS device_type,
-       dev.ip AS device_ip
-       FROM doors d LEFT JOIN devices dev ON dev.id = d.device_id WHERE d.id = ?`,
-      [doorId]
-    );
-    if (!rows.length) return res.status(404).json({ error: 'Door not found' });
-    const door = rows[0];
-
-    if (door.device_type === 'MQTT') {
-      // The MQTT adapter has no keep-open concept yet.
-      return res.status(422).json({ error: 'Keep Open is not supported for MQTT doors' });
+    const door = await loadDoor(doorId);
+    if (!door) return res.status(404).json({ error: 'Door not found' });
+    const board = forDoor(door);
+    if (!board || !supports(door.device_type, 'keepOpen')) {
+      return res.status(422).json({ error: `Keep Open is not supported for ${door.device_type || 'this'} doors` });
     }
-
-    const zkParams = {
-      controllerSn: door.device_name || door.device_ip,
-      controllerIp: door.device_ip,
-      doorNumber:   door.door_number,
-    };
+    const doorNumber = door.door_number;
 
     let result;
     if (open && tz && tz !== 1) {
@@ -96,14 +68,14 @@ router.post('/:id/mode', requireAuth, requireAdmin, async (req, res) => {
       const sched = (await query('SELECT id, days FROM schedules WHERE id = ?', [tz]))[0];
       if (!sched) return res.status(400).json({ error: `Schedule ${tz} not found` });
       if (!isFullTimeSchedule(sched.days)) {
-        const tzRes = await zkCall('/timezone', { ...zkParams, timezoneId: tz, days: sched.days });
+        const tzRes = await board.writeTimezone({ timezoneId: tz, days: sched.days });
         if (tzRes.status !== 200) {
           return res.status(tzRes.status).json(tzRes.body || { error: 'Timezone programming failed on the board' });
         }
       }
-      result = await zkCall('/door-mode', { ...zkParams, open: true, tz });
+      result = await board.setDoorMode({ doorNumber, open: true, tz });
     } else {
-      result = await zkCall('/door-mode', { ...zkParams, open, tz: open ? (tz || 1) : 0 });
+      result = await board.setDoorMode({ doorNumber, open, tz: open ? (tz || 1) : 0 });
     }
 
     if (result.status === 200) {
@@ -127,23 +99,14 @@ router.post('/:id/mode', requireAuth, requireAdmin, async (req, res) => {
 router.get('/:id/mode', requireAuth, async (req, res) => {
   const doorId = req.params.id;
   try {
-    const rows = await query(
-      `SELECT d.*, dev.name AS device_name, dev.type AS device_type, dev.ip AS device_ip
-       FROM doors d LEFT JOIN devices dev ON dev.id = d.device_id WHERE d.id = ?`,
-      [doorId]
-    );
-    if (!rows.length) return res.status(404).json({ error: 'Door not found' });
-    const door = rows[0];
+    const door = await loadDoor(doorId);
+    if (!door) return res.status(404).json({ error: 'Door not found' });
 
     let keepOpen = null;
     let keepOpenTz = null;
-    if (door.device_type !== 'MQTT') {
-      const qs = new URLSearchParams({
-        controllerSn: door.device_name || door.device_ip,
-        controllerIp: door.device_ip,
-        doorNumber:   door.door_number,
-      });
-      const result = await zkCall(`/door-mode?${qs}`, null, 'GET');
+    const board = forDoor(door);
+    if (board && supports(door.device_type, 'keepOpen')) {
+      const result = await board.getDoorMode({ doorNumber: door.door_number });
       keepOpen = result.status === 200 ? result.body?.keep_open : null;
       keepOpenTz = result.status === 200 ? result.body?.tz : null;
     }
@@ -158,7 +121,7 @@ router.get('/:id/mode', requireAuth, async (req, res) => {
 // GET /api/doors/states — get MQTT door states
 router.get('/states', requireAuth, async (req, res) => {
   try {
-    const adapterRes = await mqttCall('/states', null, 'GET');
+    const adapterRes = await mqttStates();
     res.json(adapterRes.body);
   } catch {
     res.json({}); // Return empty if adapter not running

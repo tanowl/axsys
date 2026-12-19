@@ -14,14 +14,19 @@
 // Loaded on first use so the pure planning code can be tested without a database.
 const query = (...a) => require('../db').query(...a);
 const execute = (...a) => require('../db').execute(...a);
-const zkCall = (...a) => require('../adapterClient').zkCall(...a);
+const drivers = require('./drivers');
 const { diffBoard } = require('./boardDrift');
 
 const BATCH = 10;
-const RETRIES = 3;
 const running = new Set();
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const { sleep, withRetry, errorOf } = drivers;
+// The board driver for a devices row (needs its type).
+function boardOf(dev) {
+  const b = drivers.forDevice(dev);
+  if (!b || !b.readCards) throw new Error(`${dev.name} (${dev.type}) is not a board AXSYS can sync`);
+  return b;
+}
 const protectedPins = () => new Set((process.env.SYNC_PROTECT_PINS || '').split(',').map(s => s.trim()).filter(Boolean));
 const maxAuto = () => Math.max(1, Number(process.env.SYNC_MAX_CHANGES) || 25);
 
@@ -83,9 +88,8 @@ async function logRow(devId, runId, mode, c, ok, detail) {
 }
 
 async function readBoard(dev) {
-  const { callAdapter, ZK_ADAPTER_HOST, ZK_ADAPTER_PORT } = require('../adapterClient');
-  const r = await callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, `/users?controllerSn=${encodeURIComponent(dev.name)}&controllerIp=${encodeURIComponent(dev.ip || '')}`, null, 'GET', 60000);
-  if (r.status !== 200) throw new Error((r.body && r.body.error) || `adapter returned HTTP ${r.status}`);
+  const r = await boardOf(dev).readCards();
+  if (r.status !== 200) throw new Error(errorOf(r));
   if (r.body.complete === false) throw new Error('the board read was incomplete, so nothing was changed');
   return r.body;
 }
@@ -127,8 +131,7 @@ async function learnMap(dev, board, desired) {
   // fall back to what the cards carry: at least 3 cards, 80% agreeing, and no other number close.
   let boardTz = null;
   try {
-    const { callAdapter, ZK_ADAPTER_HOST, ZK_ADAPTER_PORT } = require('../adapterClient');
-    const r = await callAdapter(ZK_ADAPTER_HOST, ZK_ADAPTER_PORT, `/timezones?controllerSn=${encodeURIComponent(dev.name)}&controllerIp=${encodeURIComponent(dev.ip || '')}`, null, 'GET', 60000);
+    const r = await boardOf(dev).readTimezones();
     if (r.status === 200 && r.body.complete !== false && Array.isArray(r.body.timezones)) boardTz = r.body.timezones;
   } catch (_) { /* fall back below */ }
   const { matchSchedule } = require('./boardSchedules');
@@ -166,22 +169,8 @@ async function preview(dev, only = null) {
   return { boardCards: (board.users || []).length, axsysCards: desired.length, ...plan };
 }
 
-async function callWithRetry(fn) {
-  let last;
-  for (let i = 0; i < RETRIES; i++) {
-    try {
-      const r = await fn();
-      if (r.status === 423) { const e = new Error('The adapter is read-only (ADAPTER_READ_ONLY is on), so nothing can be written'); e.readOnly = true; throw e; }
-      if (r.status === 200) return r;
-      last = new Error((r.body && r.body.error) || `HTTP ${r.status}`);
-    } catch (e) { if (e.readOnly) throw e; last = e; }
-    await sleep(2000 * (i + 1));
-  }
-  throw last;
-}
-
 async function readCard(dev, pin) {
-  const r = await zkCall(`/user?controllerSn=${encodeURIComponent(dev.name)}&controllerIp=${encodeURIComponent(dev.ip || '')}&pin=${encodeURIComponent(pin)}`, null, 'GET');
+  const r = await boardOf(dev).readCard(pin);
   if (r.status !== 200) throw new Error(`read-back failed (HTTP ${r.status})`);
   return r.body.found ? r.body.user : null;
 }
@@ -193,6 +182,7 @@ async function applyDevice(dev, { mode = 'manual', max = null, only = null } = {
   const runId = Date.now().toString(36);
   const res = { ok: true, runId, applied: 0, failed: 0, skipped: [], remaining: null, error: null, needsApproval: false };
   try {
+    const board = boardOf(dev);
     const { plan, tzMap } = await compute(dev, only);
     res.skipped = plan.skipped;
     const limit = max != null ? max : (mode === 'auto' ? maxAuto() : 500);
@@ -209,14 +199,14 @@ async function applyDevice(dev, { mode = 'manual', max = null, only = null } = {
       for (const c of plan.changes.slice(i, i + BATCH)) {
         try {
           if (c.action === 'delete') {
-            await callWithRetry(() => zkCall('/user/delete', { controllerSn: dev.name, controllerIp: dev.ip, pin: Number(c.pin) }));
+            await withRetry(() => board.deleteCard(c.pin));
             if (await readCard(dev, c.pin)) throw new Error('still on the board after delete');
             await logRow(dev.id, runId, mode, c, true, `removed (${c.reason})`);
           } else {
             const d = desired.get(c.pin);
-            if (await readCard(dev, c.pin)) await callWithRetry(() => zkCall('/user/delete', { controllerSn: dev.name, controllerIp: dev.ip, pin: Number(c.pin) }));
-            await callWithRetry(() => zkCall('/user', {
-              controllerSn: dev.name, controllerIp: dev.ip, pin: d.pin, name: `Token ${d.tokenId}`, card: d.card,
+            if (await readCard(dev, c.pin)) await withRetry(() => board.deleteCard(c.pin));
+            await withRetry(() => board.writeCard({
+              pin: d.pin, name: `Token ${d.tokenId}`, card: d.card,
               password: d.password, startTime: d.startTime, endTime: d.endTime, privilege: 0,
               doors: d.doors.map(x => ({ ...x, timezoneId: (Number(x.timezoneId) || 1) === 1 ? 1 : tzMap[x.doorId][x.timezoneId] })), timezones: [],
             }));

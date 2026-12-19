@@ -3,7 +3,6 @@ const router = require('express').Router();
 const { query, execute, transaction } = require('../db');
 const { requireAuth, requireAdmin }   = require('../middleware/auth');
 const { audit }                       = require('../middleware/audit');
-const { zkCall }                      = require('../adapterClient');
 const { CONFIRM_WORD, buildSnapshots, restoreAccess } = require('../lib/personAccess');
 const { validityWindow }              = require('../lib/zkTime');
 const {
