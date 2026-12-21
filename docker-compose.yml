@@ -81,6 +81,14 @@ services:
       # Two-step login: true = every user must use an authenticator app (set it up at next sign-in).
       REQUIRE_2FA: ${REQUIRE_2FA:-false}
       TOTP_ISSUER: ${TOTP_ISSUER:-AXSYS}
+      # Remote opens over MQTT for the Unlockr app (docs/UNLOCKR.md). Off while MQTT_URL is empty.
+      MQTT_URL: ${MQTT_URL:-}
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_TOPIC_PREFIX: ${MQTT_TOPIC_PREFIX:-axsys}
+      MQTT_UNLOCK_DOORS: ${MQTT_UNLOCK_DOORS:-}
+      MQTT_UNLOCK_USER: ${MQTT_UNLOCK_USER:-unlockr}
+      MQTT_UNLOCK_SECONDS: ${MQTT_UNLOCK_SECONDS:-5}
       ZK_ADAPTER_HOST: zkteco-adapter
       ZK_ADAPTER_PORT: "3002"
       MQTT_ADAPTER_HOST: mqtt-adapter
@@ -99,6 +107,8 @@ services:
       # Bind loopback only: (example.com/axsys)
       # and on the dev box itself, never on the host's public interfaces.
       - "127.0.0.1:8085:3005"   # SPA + API + WebSocket
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # reach an MQTT broker on the host (MQTT_URL)
     networks:
       - default
     depends_on:

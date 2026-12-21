@@ -228,6 +228,9 @@ server.listen(PORT, BIND, async () => {
   const { bootstrap } = require('./bootstrap');
   await bootstrap();
 
+  // Remote opens requested over MQTT (Unlockr). Off unless MQTT_URL is set.
+  require('./lib/mqttUnlock').start();
+
   // Log retention: trim each stream at startup, then every 6 h. Never fatal.
   runRetention();
   setInterval(runRetention, 6 * 60 * 60 * 1000).unref();
