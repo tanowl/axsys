@@ -1,0 +1,111 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert');
+const { makeHandler, configFromEnv, parseDoorList, doorIdFromTopic } = require('../lib/mqttUnlock');
+
+const DOORS = {
+  9:  { id: 9, name: 'U1-21Door1', door_number: 1, device_type: 'C3-400' },
+  20: { id: 20, name: 'Orphan', door_number: 1, device_type: null },
+};
+
+// A handler wired to fakes; `over` replaces any of them.
+function setup(over = {}) {
+  const sent = [], audits = [], unlocks = [];
+  let clock = 1_000_000;
+  const deps = {
+    loadDoor: async id => DOORS[id] || null,
+    loadUser: async name => ({ id: 5, username: name, role: 'Operator', active: 1 }),
+    forDoor: door => door.device_type ? { unlock: async p => { unlocks.push(p); return { status: 200, body: { ok: true } }; } } : null,
+    supports: () => true,
+    audit: async (req, action, detail) => audits.push({ user: req.user.username, action, detail }),
+    publish: async (topic, msg) => sent.push([topic, msg]),
+    now: () => clock,
+    ...over,
+  };
+  const cfg = { prefix: 'axsys', doors: new Set([9, 20]), username: 'unlockr', seconds: 5, debounceMs: 3000, log: { log() {}, warn() {} } };
+  return { handle: makeHandler(deps, cfg), sent, audits, unlocks, tick: ms => { clock += ms; } };
+}
+
+test('opens an enabled door, audits as the unlockr user and replies ON', async () => {
+  const s = setup();
+  const r = await s.handle('axsys/door/9/open', Buffer.from('ON'));
+  assert.deepStrictEqual(r, { ok: true });
+  assert.deepStrictEqual(s.unlocks, [{ doorNumber: 1, doorName: 'U1-21Door1', seconds: 5 }]);
+  assert.deepStrictEqual(s.sent, [['axsys/door/9/result', 'ON']]);
+  assert.deepStrictEqual(s.audits, [{ user: 'unlockr', action: 'Remote unlock', detail: 'U1-21Door1 (id:9) · via MQTT' }]);
+});
+
+test('refuses a door not in the allowlist without touching the board', async () => {
+  const s = setup();
+  const r = await s.handle('axsys/door/1/open', 'ON');
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(s.unlocks.length, 0);
+  assert.match(s.sent[0][1], /^FAIL: door not enabled/);
+});
+
+test('refuses when the unlockr user is inactive or missing (kill switch)', async () => {
+  for (const user of [null, { id: 5, username: 'unlockr', role: 'Operator', active: 0 }]) {
+    const s = setup({ loadUser: async () => user });
+    const r = await s.handle('axsys/door/9/open', 'ON');
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(s.unlocks.length, 0);
+    assert.match(s.sent[0][1], /inactive/);
+  }
+});
+
+test('ignores retained messages and other topics', async () => {
+  const s = setup();
+  assert.deepStrictEqual(await s.handle('axsys/door/9/open', 'ON', { retain: true }), { ignored: 'retained' });
+  assert.deepStrictEqual(await s.handle('other/door/9/open', 'ON'), { ignored: 'topic' });
+  assert.deepStrictEqual(await s.handle('axsys/door/9/result', 'ON'), { ignored: 'topic' });
+  assert.strictEqual(s.unlocks.length + s.sent.length, 0);
+});
+
+test('a repeat within the debounce window is ignored, later ones open again', async () => {
+  const s = setup();
+  await s.handle('axsys/door/9/open', 'ON');
+  s.tick(1000);
+  assert.deepStrictEqual(await s.handle('axsys/door/9/open', 'ON'), { ignored: 'repeat' });
+  s.tick(2500);
+  assert.deepStrictEqual(await s.handle('axsys/door/9/open', 'ON'), { ok: true });
+  assert.strictEqual(s.unlocks.length, 2);
+});
+
+test('board refusal or outage replies FAIL; refusal is audited', async () => {
+  const refused = setup({ forDoor: () => ({ unlock: async () => ({ status: 502, body: {} }) }) });
+  assert.strictEqual((await refused.handle('axsys/door/9/open', 'ON')).ok, false);
+  assert.match(refused.sent[0][1], /^FAIL: controller refused/);
+  assert.strictEqual(refused.audits[0].action, 'Remote unlock failed');
+
+  const down = setup({ forDoor: () => ({ unlock: async () => { throw new Error('ECONNREFUSED'); } }) });
+  assert.strictEqual((await down.handle('axsys/door/9/open', 'ON')).ok, false);
+  assert.match(down.sent[0][1], /unreachable \(ECONNREFUSED\)/);
+});
+
+test('a door with no controller is refused', async () => {
+  const s = setup();
+  assert.strictEqual((await s.handle('axsys/door/20/open', 'ON')).ok, false);
+  assert.match(s.sent[0][1], /no controller/);
+});
+
+test('parseDoorList takes ids and ranges and rejects junk', () => {
+  assert.deepStrictEqual([...parseDoorList('1-3, 9,12-13')], [1, 2, 3, 9, 12, 13]);
+  assert.strictEqual(parseDoorList('').size, 0);
+  assert.throws(() => parseDoorList('1,x'), /not a door id/);
+  assert.throws(() => parseDoorList('5-2'), /backwards/);
+});
+
+test('doorIdFromTopic honours the prefix', () => {
+  assert.strictEqual(doorIdFromTopic('axsys/door/12/open'), 12);
+  assert.strictEqual(doorIdFromTopic('site/a/door/3/open', 'site/a'), 3);
+  assert.strictEqual(doorIdFromTopic('axsys/door/12/open', 'other'), null);
+});
+
+test('configFromEnv: off without MQTT_URL, needs doors with it', () => {
+  assert.strictEqual(configFromEnv({}), null);
+  assert.throws(() => configFromEnv({ MQTT_URL: 'mqtt://x' }), /lists no doors/);
+  const c = configFromEnv({ MQTT_URL: 'mqtt://x', MQTT_UNLOCK_DOORS: '9-16' });
+  assert.strictEqual(c.username, 'unlockr');
+  assert.strictEqual(c.seconds, 5);
+  assert.strictEqual(c.doors.size, 8);
+});
