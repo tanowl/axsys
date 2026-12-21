@@ -1033,3 +1033,49 @@ test('a Wiegand format error with no card is not reported as a door open', () =>
     [2, 'Door Opened (button/remote)', null],
   ]);
 });
+
+// Byte layout from ZKBio Access (remoteopen.pcapng): operation 1 first, then the
+// door: door 3 = `01 03 01 05 00`. Door-first bytes looked right only for door 1.
+test('openDoor sends [op=1][door][1][secs][0] for every door (ZKBio capture)', async () => {
+  for (const variant of ['A', 'B']) {
+    for (const door of [1, 2, 3, 4]) {
+      const c = new C3Controller({ name: 'test', ip: '1.2.3.4', serial: 'DGD123' });
+      const s = attach(fakeSocket(), c);
+      c.socket = s; c.connected = true; c.variant = variant;
+      if (variant === 'B') { c._sessionId = Buffer.from([0xfb, 0x4d]); c._msgSeq = Buffer.from([0x27, 0xff]); }
+      const p = c.openDoor(door, 5);
+      s.emit('data', frame(0xC8, Buffer.alloc(variant === 'B' ? 4 : 0)));
+      assert.equal(await p, true);
+      const w = s.writes[0];
+      assert.equal(w[2], 0x05, 'CMD 0x05 CONTROL_OUTPUT');
+      const body = w.subarray(5, -3);
+      const tail = variant === 'B' ? body.subarray(4) : body;
+      assert.deepEqual([...tail], [1, door, 1, 5, 0], `variant ${variant} door ${door}`);
+      if (variant === 'B') assert.deepEqual([...body.subarray(0, 4)], [0xfb, 0x4d, 0x28, 0xff], 'rolling token');
+    }
+  }
+});
+
+test('openDoor matches the captured ZKBio frame for door 3 byte for byte', async () => {
+  const c = new C3Controller({ name: 'test', ip: '1.2.3.4', serial: 'DGD123' });
+  const s = attach(fakeSocket(), c);
+  c.socket = s; c.connected = true; c.variant = 'B';
+  c._sessionId = Buffer.from([0xfb, 0x4d]); c._msgSeq = Buffer.from([0x27, 0xff]);
+  const p = c.openDoor(3, 5);
+  s.emit('data', frame(0xC8, Buffer.alloc(4)));
+  await p;
+  // remoteopen.pcapng: aa 01 05 09 00 fb 4d 28 ff 01 03 01 05 00 <crc> 55
+  assert.equal(s.writes[0].subarray(0, 14).toString('hex'), 'aa010509' + '00' + 'fb4d28ff0103010500');
+});
+
+test('openDoor refuses a door outside 1-4 and clamps the seconds', async () => {
+  const c = new C3Controller({ name: 'test', ip: '1.2.3.4', serial: 'DGD123' });
+  const s = attach(fakeSocket(), c);
+  c.socket = s; c.connected = true; c.variant = 'A';
+  await assert.rejects(c.openDoor(5, 5), /not 1-4/);
+  await assert.rejects(c.openDoor(0, 5), /not 1-4/);
+  const p = c.openDoor(2, 999);
+  s.emit('data', frame(0xC8, Buffer.alloc(0)));
+  await p;
+  assert.deepEqual([...s.writes[0].subarray(5, -3)], [1, 2, 1, 254, 0]);
+});
