@@ -686,17 +686,23 @@ async function replaceTokenGroups(conn, tokenId, groupIds) {
 // ── POST /api/persons ─────────────────────────────────────────
 router.post('/', requireAuth, async (req, res) => {
   const { first_name, last_name, address, appt, phone, email, dept_id, tokens = [], access = [] } = req.body;
-  let uid = req.body.uid;
+  let uid = String(req.body.uid || '').trim();
+  const autoUid = !uid;
 
   if (!first_name || !last_name) {
     return res.status(400).json({ error: 'first_name and last_name required' });
   }
 
   try {
-    // Generate the uid from the department prefix when the client didn't send one.
-    if (!uid) {
+    // The Add-person form sends no uid: it is numbered from the department's prefix
+    // here, at save time, so a cancelled form never uses up a number.
+    if (autoUid) {
       uid = await nextUidForDepartment({ deptId: dept_id });
-      if (!uid) return res.status(400).json({ error: 'uid required (or choose a department that has a prefix)' });
+      if (!uid) {
+        return res.status(400).json({ error: dept_id
+          ? 'This department has no Person ID prefix. Set one under System → Departments.'
+          : 'Choose a department: the Person ID is numbered from it.' });
+      }
     }
     // Validate every token before any rows are written (range + duplicate policy,
     // including duplicates within this request's own token list).
@@ -725,7 +731,7 @@ router.post('/', requireAuth, async (req, res) => {
       }
     }
 
-    const result = await transaction(async conn => {
+    const insertPerson = () => transaction(async conn => {
       const ins = await conn.query(
         `INSERT INTO persons (uid, first_name, last_name, address, appt, phone, email, dept_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -757,6 +763,15 @@ router.post('/', requireAuth, async (req, res) => {
       await restoreAccess(conn, personId, uid);
       return { personId, tokenIds };
     });
+    // Someone else saved a person with the same new number a moment earlier: take the next one.
+    let result;
+    for (let attempt = 1; ; attempt++) {
+      try { result = await insertPerson(); break; }
+      catch (err) {
+        if (!(autoUid && err.code === 'ER_DUP_ENTRY' && /uid/i.test(err.message || '') && attempt < 5)) throw err;
+        uid = await nextUidForDepartment({ deptId: dept_id });
+      }
+    }
 
     // Push any assigned cards to the boards (after the transaction commits).
     tokens.forEach((t, i) => {

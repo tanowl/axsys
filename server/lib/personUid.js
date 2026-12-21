@@ -16,7 +16,11 @@ function formatUid(prefix, n) {
 async function nextUidForPrefix(prefix) {
   const p = String(prefix || '').trim();
   if (!p) return null;
-  const rows = await query('SELECT uid FROM persons WHERE uid LIKE ?', [p + '-%']);
+  // Remembered access (person_access_snapshot) is keyed by uid: skip those numbers
+  // too, so a new person never picks up a removed person's doors and groups.
+  const rows = await query(
+    'SELECT uid FROM persons WHERE uid LIKE ? UNION SELECT uid FROM person_access_snapshot WHERE uid LIKE ?',
+    [p + '-%', p + '-%']);
   const re = new RegExp('^' + p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-(\\d+)$');
   let max = 0;
   for (const r of rows) {

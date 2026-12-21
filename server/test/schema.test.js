@@ -45,3 +45,12 @@ test('parses the real schema file without error', () => {
   assert.match(tokensStmt, /pin\s+INT UNSIGNED/, 'tokens carries a per-card pin');
   assert.match(tokensStmt, /uq_tokens_pin/, 'tokens pin has a unique index');
 });
+
+test('schema.sql has no string literal containing a semicolon (the loader splits on ;)', () => {
+  const fs = require('fs');
+  const sql = fs.readFileSync(require('path').join(__dirname, '..', 'schema.sql'), 'utf8');
+  for (const stmt of parseSchemaStatements(sql)) {
+    assert.ok(/^(CREATE|INSERT|ALTER|SET|DROP|USE)\b/i.test(stmt), `statement starts oddly (split inside a string?): ${stmt.slice(0, 60)}`);
+    assert.equal((stmt.match(/'/g) || []).length % 2, 0, `unbalanced quote in: ${stmt.slice(0, 60)}`);
+  }
+});

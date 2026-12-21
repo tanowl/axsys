@@ -321,6 +321,25 @@ async function applyMigrations() {
     console.log('[DB] Migration: seeded default app parameters');
   }
 
+  // Person ID prefixes, once: a department without one takes the prefix most of
+  // its people already use (e.g. 1 Wride Street -> 1WR), so Add person can number
+  // new people from the department. Clearing a prefix later is left alone.
+  const done = await pool.query("SELECT 1 FROM app_settings WHERE setting_key = 'dept_prefixes_filled'").catch(() => null);
+  if (done && !done.length) {
+    const rows = await pool.query(
+      `SELECT p.dept_id, SUBSTRING_INDEX(p.uid, '-', 1) AS pfx, COUNT(*) AS n
+       FROM persons p JOIN departments d ON d.id = p.dept_id
+       WHERE d.prefix IS NULL AND p.uid REGEXP '^[A-Z0-9]+-[0-9]+$'
+       GROUP BY p.dept_id, pfx ORDER BY p.dept_id, n DESC`);
+    const best = new Map();
+    for (const r of rows) if (!best.has(r.dept_id)) best.set(r.dept_id, r.pfx);
+    for (const [id, pfx] of best) {
+      await pool.query('UPDATE departments SET prefix = ? WHERE id = ? AND prefix IS NULL', [pfx, id]);
+      console.log(`[DB] Migration: department ${id} Person ID prefix set to ${pfx}`);
+    }
+    await pool.query("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('dept_prefixes_filled', '1')");
+  }
+
   // System account for the hardware adapters. Both adapter containers log in
   // as `adapter` (password from ADAPTER_PASSWORD) to post card-swipe events
   // and resolve devices/doors/persons, so the account must exist and its

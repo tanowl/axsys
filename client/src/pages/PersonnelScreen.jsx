@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { siteToday } from '../lib/siteTime.js';
 import { persons as personsApi, departments as deptsApi, groups as groupsApi, schedules as schedApi } from '../api.js';
 import { useApi, useMutation } from '../hooks/useApi.js';
@@ -167,30 +167,41 @@ function PersonModal({ person, onClose, onSaved, onChanged, openCard }) {
   const safeDepts = depts || [];
   const upd = k => e => setF({ ...f, [k]: e.target.value });
 
-  // A NEW person's uid is assigned from the department prefix: it stays blank
-  // until a department is chosen, and re-fills whenever the department changes
-  // (until the person is saved for the first time).
+  // A NEW person's Person ID comes from the department: picking one shows the next
+  // number as a preview (e.g. 1WR-051). The server assigns the real number when the
+  // person is saved, so nothing is used up if the form is cancelled.
+  const [uidNote, setUidNote] = useState('');
+  const uidAsk = useRef(0);
   const onDeptChange = async (e) => {
     const dept_id = e.target.value;
     setF(prev => ({ ...prev, dept_id }));
-    if (!person) {
-      setF(prev => ({ ...prev, uid: '' }));
-      if (!dept_id) return;
-      try {
-        const { uid } = await personsApi.nextUid(dept_id);
-        if (uid) setF(prev => ({ ...prev, uid }));
-      } catch (_) { /* department has no prefix configured — type the uid */ }
+    if (person) return;
+    const ask = ++uidAsk.current;
+    setF(prev => ({ ...prev, uid: '' }));
+    setUidNote(dept_id ? 'Working out the next number…' : '');
+    if (!dept_id) return;
+    try {
+      const { uid } = await personsApi.nextUid(dept_id);
+      if (ask !== uidAsk.current) return;
+      setF(prev => ({ ...prev, uid: uid || '' }));
+      setUidNote('');
+    } catch (_) {
+      if (ask === uidAsk.current) setUidNote('This department has no Person ID prefix: set one under System → Departments.');
     }
   };
 
   const handleSave = async () => {
-    if (!String(f.uid || '').trim()) {
-      window.alert('Pick a department to assign a Person ID, or type one.');
+    if (!person && !f.uid) {
+      window.alert(uidNote && f.dept_id ? uidNote : 'Choose a department: the Person ID is numbered from it.');
+      return;
+    }
+    if (person && !String(f.uid || '').trim()) {
+      window.alert('The Person ID cannot be blank.');
       return;
     }
     await save(async () => {
       const payload = {
-        uid: f.uid, first_name: f.first_name, last_name: f.last_name,
+        uid: person ? f.uid : undefined, first_name: f.first_name, last_name: f.last_name,
         phone: f.phone || null, email: f.email || null,
         dept_id: f.dept_id || null, appt: f.appt || null, address: f.address || null,
         tokens: person ? undefined : f.tokens,
@@ -221,11 +232,17 @@ function PersonModal({ person, onClose, onSaved, onChanged, openCard }) {
       <div style={{ display:'flex', alignItems:'center', gap:10, padding:'8px 12px', background:'var(--indigo-light)', borderRadius:6, marginBottom:16, border:'1px solid rgba(79,70,229,.15)' }}>
         <i className="ti ti-fingerprint" style={{ color:'var(--indigo)', fontSize:14 }}/>
         <span style={{ fontSize:12, color:'var(--slate-500)', fontWeight:500, textTransform:'uppercase', letterSpacing:'.05em' }}>Person ID</span>
-        <span style={{ fontFamily:'DM Mono', fontSize:14, fontWeight:500, color:'var(--indigo)', flex:1 }}>{f.uid}</span>
-        <input value={f.uid} onChange={e => setF({ ...f, uid: e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g,'') })}
-          style={{ width:120, fontFamily:'DM Mono', fontSize:13.5, textAlign:'center', letterSpacing:'.05em' }}
-          placeholder="auto" maxLength={9} id="person-uid" name="uid" aria-label="Person ID"
-          title={!person ? 'Assigned from the department — pick one below' : ''}/>
+        {person ? <>
+          <span style={{ fontFamily:'DM Mono', fontSize:14, fontWeight:500, color:'var(--indigo)', flex:1 }}>{f.uid}</span>
+          <input value={f.uid} onChange={e => setF({ ...f, uid: e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g,'') })}
+            style={{ width:120, fontFamily:'DM Mono', fontSize:13.5, textAlign:'center', letterSpacing:'.05em' }}
+            maxLength={9} id="person-uid" name="uid" aria-label="Person ID"/>
+        </> : <>
+          <span style={{ fontFamily:'DM Mono', fontSize:14, fontWeight:500, color:'var(--indigo)' }}>{f.uid}</span>
+          <span style={{ fontSize:12.5, color: uidNote.startsWith('This') ? 'var(--rose)' : 'var(--slate-500)', flex:1 }}>
+            {uidNote || (f.uid ? 'assigned when you save' : 'choose a department below')}
+          </span>
+        </>}
       </div>
 
       <div className="grid2">
