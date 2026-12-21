@@ -1190,15 +1190,22 @@ class C3Controller extends EventEmitter {
   // ── Door control ────────────────────────────────────────────────────────
   // ZKBio Access opens a door with the binary CMD 0x05 (CONTROL_OUTPUT) frame,
   // not the ASCII CONTROL DEVICE text command (verified in remoteopen.pcapng).
-  // The captured payload is [door][relay=1][state=1][delay][00] — e.g. `01 01 01
-  // 05 00` opened door 1 for 5 s on 192.168.0.101. The 0x05 frame is answered
-  // by a standard 0xC8 ACK and takes effect immediately.
+  // Payload: [operation=1 (output)][door][output=1 (lock relay)][seconds][00].
+  // The operation comes FIRST: ZKBio opened door 3 with `01 03 01 05 00`
+  // (remoteopen.pcapng). Door 1 (`01 01 01 05 00`) reads the same either way,
+  // which hid a door-first bug: `02 01 01 05 00` is another operation, which
+  // the board ACKs and ignores, so doors 2-4 never opened. The 0x05 frame is
+  // answered by a standard 0xC8 ACK and takes effect immediately.
   async openDoor(doorNumber, seconds = 5) {
     // The door-open is the binary CMD 0x05 CONTROL_OUTPUT frame. Variant A boards
     // (.101) use a 5-byte payload [door][1][1][delay][0]; variant B boards
     // (.102/.105) prepend the 4-byte rolling session token before the same tail
-    // (captured on .102/.105 — payload `f4 54 c0 ff 01 01 01 05 00`).
-    const tail = Buffer.from([doorNumber, 1, 1, seconds, 0]);
+    // (captured on .102/.105 — payload `f4 54 c0 ff 01 01 01 05 00`; door 3:
+    // `fb 4d 28 ff 01 03 01 05 00`).
+    const door = Number(doorNumber);
+    if (!Number.isInteger(door) || door < 1 || door > 4) throw new Error(`${this.name}: door ${doorNumber} is not 1-4`);
+    const secs = Math.min(254, Math.max(1, Math.round(Number(seconds) || 5))); // 255 = hold open, 0 = close
+    const tail = Buffer.from([1, door, 1, secs, 0]);
     const payload = this.variant === 'B'
       ? Buffer.concat([Buffer.from(this._nextToken()), tail])
       : tail;
