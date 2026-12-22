@@ -19,6 +19,7 @@ function setup(over = {}) {
     supports: () => true,
     audit: async (req, action, detail) => audits.push({ user: req.user.username, action, detail }),
     publish: async (topic, msg) => sent.push([topic, msg]),
+    health: async () => ({ status: 200, body: { status: 'ok', controllers: 3, connected: 2 } }),
     now: () => clock,
     ...over,
   };
@@ -108,4 +109,46 @@ test('configFromEnv: off without MQTT_URL, needs doors with it', () => {
   assert.strictEqual(c.username, 'unlockr');
   assert.strictEqual(c.seconds, 5);
   assert.strictEqual(c.doors.size, 8);
+});
+
+test('ping: ON when the adapter answers with a board connected; nothing opened or audited', async () => {
+  const s = setup();
+  assert.deepStrictEqual(await s.handle('axsys/ping', Buffer.alloc(0)), { ok: true });
+  assert.deepStrictEqual(s.sent, [['axsys/ping/result', 'ON']]);
+  assert.strictEqual(s.unlocks.length + s.audits.length, 0);
+});
+
+test('ping: FAIL when the adapter is unreachable, errors, or has no board connected', async () => {
+  const cases = [
+    [async () => { throw new Error('Adapter timeout'); }, 'FAIL: adapter unreachable'],
+    [async () => ({ status: 500, body: 'oops' }), 'FAIL: adapter unreachable'],
+    [async () => ({ status: 200, body: { status: 'ok', controllers: 3, connected: 0 } }), 'FAIL: no boards connected'],
+  ];
+  for (const [health, msg] of cases) {
+    const s = setup({ health });
+    assert.strictEqual((await s.handle('axsys/ping', '')).ok, false);
+    assert.deepStrictEqual(s.sent, [['axsys/ping/result', msg]]);
+  }
+});
+
+test('ping: a fault in the handler still replies FAIL', async () => {
+  let n = 0;
+  const s = setup({ health: async () => ({ status: 200, body: { connected: 1 } }),
+    publish: async (t, m) => { if (n++ === 0) throw new Error('broker gone'); s2.push([t, m]); } });
+  const s2 = [];
+  const r = await s.handle('axsys/ping', '');
+  assert.strictEqual(r.ok, false);
+  assert.deepStrictEqual(s2, [['axsys/ping/result', 'FAIL: broker gone']]);
+});
+
+test('ping: retained ignored, repeats debounced, other prefix ignored', async () => {
+  const s = setup();
+  assert.deepStrictEqual(await s.handle('axsys/ping', '', { retain: true }), { ignored: 'retained' });
+  assert.deepStrictEqual(await s.handle('other/ping', ''), { ignored: 'topic' });
+  assert.deepStrictEqual(await s.handle('axsys/ping', ''), { ok: true });
+  s.tick(1000);
+  assert.deepStrictEqual(await s.handle('axsys/ping', ''), { ignored: 'repeat' });
+  s.tick(2500);
+  assert.deepStrictEqual(await s.handle('axsys/ping', ''), { ok: true });
+  assert.strictEqual(s.sent.length, 2);
 });
