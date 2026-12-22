@@ -83,8 +83,8 @@ and AXSYS keeps an audit entry "Remote unlock · <door> · via MQTT" under the
    |---|---|
    | garage1-21 | 1 · 1-21 Garage Roller |
    | garage22-32 | 2 · 22-32 Garage Roller |
-   | carpark-visitor | 3 · Visitor Gate |
-   | garage33-50 | 4 · Roller Spare (once its relay drives the 33-50 roller) |
+   | garage33-50 | 3 · 33-50 Garage Roller (relay 3; was named "Visitor Gate") |
+   | carpark-visitor | 4 · Visitor Gate, the slider (relay 4; was named "Roller Spare") |
    | l-door-N1, N2 | 9, 10 |
    | l-door-E1, E2, E3 | 11, 12, 13 |
    | l-door-S1, S2, S3 | 14, 15, 16 |
