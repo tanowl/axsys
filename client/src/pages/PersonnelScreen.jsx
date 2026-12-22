@@ -9,6 +9,10 @@ import {
 } from '../components/shared.jsx';
 
 /* ── Dual-list group transfer (available ↔ assigned) ─────────── */
+// Every door a person can open (own rules + groups on active cards), from the server.
+// Falls back to the rule count for an older server that doesn't send door_count.
+const doorCount = p => (p.door_count ?? (p.access || []).length);
+
 function GroupTransfer({ groups = [], value = [], onAdd, onRemove }) {
   const [selAvail, setSelAvail] = useState([]);
   const [selAssigned, setSelAssigned] = useState([]);
@@ -417,7 +421,7 @@ export default function PersonnelScreen({ schedules = [] }) {
     appt:    p => addrOf(p),
     dept:    p => p.dept_name || '',
     contact: p => `${p.email || ''} ${p.phone || ''}`,
-    access:  p => String((p.access  || []).length),
+    access:  p => String(doorCount(p)),
     cards:   p => (p.tokens || []).map(t => `${t.number || ''} ${t.label || ''}`).join(' '),
   };
 
@@ -445,7 +449,7 @@ export default function PersonnelScreen({ schedules = [] }) {
     appt: { get: p => addrOf(p).toLowerCase(), cmp: natCmp },
     dept: { get: p => (p.dept_name || '').toLowerCase(), cmp: natCmp },
     contact: { get: p => `${p.email || ''} ${p.phone || ''}`.toLowerCase(), cmp: natCmp },
-    access: { get: p => (p.access || []).length, cmp: (x, y) => x - y },
+    access: { get: p => doorCount(p), cmp: (x, y) => x - y },
     cards: { get: p => (p.tokens || []).length, cmp: (x, y) => x - y },
   };
   const sorted = [...filtered].sort((a, b) => {
@@ -633,7 +637,7 @@ export default function PersonnelScreen({ schedules = [] }) {
                         <div style={{ fontSize:13, color:'var(--slate-500)' }}>{p.email}</div>
                         <div style={{ fontSize:13, color:'var(--slate-400)' }}>{p.phone}</div>
                       </td>
-                      <td><span style={{ fontSize:13, color:'var(--slate-500)' }}>{(p.access||[]).length} door{(p.access||[]).length !== 1 ? 's' : ''}</span></td>
+                      <td><span style={{ fontSize:13, color:'var(--slate-500)' }} title="Doors from this person's own rules plus the groups on their active cards">{doorCount(p)} door{doorCount(p) !== 1 ? 's' : ''}</span></td>
                       <td>
                         {nTokens > 0 ? (
                           <span className="badge b-indigo"><i className="ti ti-credit-card" style={{ fontSize:12 }}/>{nTokens} card{nTokens !== 1 ? 's' : ''}</span>

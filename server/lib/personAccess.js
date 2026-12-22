@@ -41,4 +41,17 @@ async function restoreAccess(conn, personId, uid) {
   return { groups: g, rules: r };
 }
 
-module.exports = { CONFIRM_WORD, buildSnapshots, restoreAccess };
+// How many doors each person can open: their own door rules plus the doors of
+// the access groups on their ACTIVE cards, each door counted once. This is the
+// same set personDoorGrants() sends to the boards (pure, unit-tested).
+//   ruleRows:  [{ person_id, door_id }]   groupRows: [{ person_id, door_id }]
+function doorCounts(ruleRows, groupRows) {
+  const doors = new Map();
+  for (const r of [...ruleRows, ...groupRows]) {
+    if (!doors.has(r.person_id)) doors.set(r.person_id, new Set());
+    doors.get(r.person_id).add(r.door_id);
+  }
+  return new Map([...doors].map(([id, set]) => [id, set.size]));
+}
+
+module.exports = { CONFIRM_WORD, buildSnapshots, restoreAccess, doorCounts };

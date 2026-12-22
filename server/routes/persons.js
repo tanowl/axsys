@@ -3,7 +3,7 @@ const router = require('../lib/asyncRouter').asyncRouter();
 const { query, execute, transaction } = require('../db');
 const { requireAuth, requireAdmin }   = require('../middleware/auth');
 const { audit }                       = require('../middleware/audit');
-const { CONFIRM_WORD, buildSnapshots, restoreAccess } = require('../lib/personAccess');
+const { CONFIRM_WORD, buildSnapshots, restoreAccess, doorCounts } = require('../lib/personAccess');
 const { validityWindow }              = require('../lib/zkTime');
 const {
   validateTokenNumber, checkDuplicatePolicy, isFullTimeSchedule,
@@ -243,10 +243,23 @@ router.get('/', requireAuth, async (req, res) => {
       ids
     );
 
+    // Doors reached through the groups on each person's active cards, so the
+    // list can show every door a person can open, not just their own rules.
+    const groupDoors = await query(
+      `SELECT DISTINCT t.person_id, gd.door_id
+       FROM tokens t
+       JOIN card_groups cg        ON cg.token_id = t.id
+       JOIN access_group_doors gd ON gd.group_id = cg.group_id
+       WHERE t.status = 'active' AND t.person_id IN (${placeholders})`,
+      ids
+    );
+    const counts = doorCounts(rules, groupDoors);
+
     const result = persons.map(p => ({
       ...p,
       tokens:  tokens.filter(t => t.person_id === p.id),
       access:  rules.filter(r  => r.person_id === p.id),
+      door_count: counts.get(p.id) || 0,
     }));
 
     res.json(result);
