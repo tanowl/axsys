@@ -39,6 +39,23 @@ of renting one.
   backups you can download from the UI.
 - **Runs anywhere Docker does:** about 180 MB of RAM, a 2 GB server is plenty.
 
+## Screenshots
+
+All taken from the built-in demo, with made-up people and cards.
+
+| | |
+|---|---|
+| ![Access history](docs/screenshots/01-logs.png) **Access history:** every swipe, denial and remote open, filterable, with one-click registration of unknown cards | ![Personnel](docs/screenshots/02-personnel.png) **Personnel:** people, departments, cards and per-person door rules |
+| ![Access groups](docs/screenshots/03-access-groups.png) **Access groups:** which doors, and when, for each group | ![Devices and doors](docs/screenshots/05-devices.png) **Devices & doors:** board status, door hours and remote open |
+
+## Try it with demo data
+
+After `docker compose build`, `tools/demo/up.sh` starts a separate throwaway AXSYS on http://localhost:8095 (`admin` /
+`password`), filled with invented people, cards, groups and a few days of events. It doesn't
+touch your real installation or any board. `tools/demo/down.sh` removes it again.
+`tools/screenshots/take.sh` then photographs every screen into `docs/screenshots/` with a
+headless browser, without any clicking.
+
 ## What you need
 
 | | |

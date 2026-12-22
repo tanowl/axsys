@@ -1,0 +1,47 @@
+# Throwaway AXSYS with made-up data, for trying it out and for screenshots.
+# Separate names, network, volume and port (127.0.0.1:8095); never touches the
+# real stack or any board. Start: tools/demo/up.sh   Stop: tools/demo/down.sh
+name: axsys-demo
+services:
+  db:
+    image: mariadb:11.8
+    container_name: axsys-demo-db
+    command: [--innodb-buffer-pool-size=64M, --performance-schema=OFF]
+    environment:
+      MYSQL_ROOT_PASSWORD: demo-root
+      MYSQL_DATABASE: axsys
+      MYSQL_USER: axsys
+      MYSQL_PASSWORD: demo-db
+      TZ: Australia/Sydney
+    volumes:
+      - ../../server/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+      - ../../sql/002_seed.sql:/docker-entrypoint-initdb.d/002_seed.sql:ro
+      - ./003_demo.sql:/docker-entrypoint-initdb.d/003_demo.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      retries: 20
+  api:
+    # The image built by the main docker-compose.yml (docker compose build api).
+    image: ${DEMO_IMAGE:-axsys-api:latest}
+    container_name: axsys-demo-api
+    environment:
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_NAME: axsys
+      DB_USER: axsys
+      DB_PASSWORD: demo-db
+      PORT: 3005
+      NODE_ENV: production
+      JWT_SECRET: demo-only-secret-demo-only-secret-demo-only-secret
+      ADAPTER_PASSWORD: demo-adapter
+      REQUIRE_2FA: "false"
+      SITE_TZ: Australia/Sydney
+      TZ: Australia/Sydney
+      ZK_ADAPTER_HOST: no-adapter
+      CORS_ORIGINS: http://localhost:8095
+    ports:
+      - "127.0.0.1:8095:3005"
+    depends_on:
+      db:
+        condition: service_healthy
