@@ -12,6 +12,11 @@ of renting one.
 > **Getting started:** [INSTALL.md](INSTALL.md) · **Keeping it updated:** [UPDATING.md](UPDATING.md) ·
 > **Technical reference:** [docs/REFERENCE.md](docs/REFERENCE.md)
 
+> **Writing your own ZKTeco integration?** [C3400_PROTOCOL.md](C3400_PROTOCOL.md) documents the
+> C3 controllers' network protocol, worked out from packet captures of ZKAccess / ZKBio against
+> real boards: the handshake for both firmware variants, the session token, card and
+> access-rule writes, door control and the event log. ZKTeco doesn't publish most of it.
+
 ## Features
 
 - **People and cards:** cardholders, multiple cards per person, departments, issue and
@@ -20,7 +25,9 @@ of renting one.
 - **Access rules:** access groups, doors and time schedules, pushed to the controllers
   automatically when you save.
 - **Live monitor:** card swipes, door alarms and board online/offline status as they happen.
-- **Remote door open** from the browser.
+- **Remote door open** from the browser, or from a phone app or home automation over
+  MQTT, e.g. [Unlockr](https://github.com/jeremyvisser/unlockr). The controller's own relay
+  opens the door, so no extra relay boards are needed. See [docs/UNLOCKR.md](docs/UNLOCKR.md).
 - **Full history:** each board's stored event log is imported nightly, so no event is lost
   while the server is down. Searchable across the whole history, with CSV export.
 - **Board check:** compare what is really stored on a controller with what AXSYS expects,
@@ -74,6 +81,7 @@ database and backups stay on your server.
 | [UPDATING.md](UPDATING.md) | Applying updates and security patches safely, with a test machine |
 | [docs/REFERENCE.md](docs/REFERENCE.md) | Every setting, the API, the controller driver, development and tests |
 | [C3400_PROTOCOL.md](C3400_PROTOCOL.md) | The reverse-engineered ZKTeco C3 network protocol |
+| [docs/UNLOCKR.md](docs/UNLOCKR.md) | Opening doors over MQTT from a phone app (Unlockr) or home automation |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Reporting problems and contributing changes |
 | [SECURITY.md](SECURITY.md) | Reporting security issues privately |
 

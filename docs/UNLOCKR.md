@@ -1,100 +1,132 @@
-# Phone opens from Unlockr through AXSYS (MQTT)
+# Opening doors over MQTT (phone apps such as Unlockr)
 
-Unlockr (on bgweb) opens a door by publishing a message to an MQTT topic and
-waiting for a reply on a second topic. AXSYS can be that listener. It opens the
-door through the door's own controller (on a C3, the same remote-open command as
-the Unlock button) and replies only after the board confirms. The relay boards
-that used to do this (IoToro, Tasmota) are then no longer needed.
+AXSYS can open doors on request from any MQTT client: a phone app, a home
+automation system or a script. It was built for
+[Unlockr](https://github.com/jeremyvisser/unlockr), a small self-hosted web app by
+Jeremy Visser that lets residents open gates and doors from their phones with
+their existing website login. Unlockr opens a door by publishing a message and
+waiting for a reply, so AXSYS is a drop-in replacement for the relay boards (for
+example Tasmota or Sonoff) that it would otherwise drive.
 
 ```
-Unlockr ──publish ON──▶ axsys/door/<id>/open ──▶ AXSYS ──▶ zkteco adapter ──▶ C3 relay
-Unlockr ◀── ON / FAIL: … ── axsys/door/<id>/result ◀──┘
+App ──publish ON──▶ axsys/door/<id>/open ──▶ AXSYS ──▶ zkteco adapter ──▶ C3 relay
+App ◀── ON / FAIL: … ── axsys/door/<id>/result ◀──┘
 ```
 
-The C3 gets a remote-open command, not a card number, so the board itself logs
-"Door Opened (button/remote)". Unlockr keeps its own log of which unit asked,
-and AXSYS keeps an audit entry "Remote unlock · <door> · via MQTT" under the
-`unlockr` user.
+AXSYS opens the door through its own controller, with the same remote-open
+command as the Unlock button, and replies `ON` only after the board has accepted
+it. On a C3 no card number is involved, so the board logs
+"Door Opened (button/remote)". AXSYS also writes an audit entry
+"Remote unlock · <door> · via MQTT" under the `unlockr` user. The app keeps its
+own record of who asked.
+
+Doing this through AXSYS instead of separate relay boards means one set of
+wiring, the same relay and open time as a card, every open in AXSYS's history,
+and a reply that means "the controller opened the door", not "a relay clicked".
+
+## Topics
+
+| Topic | Direction | Payload |
+|---|---|---|
+| `axsys/door/<id>/open` | app → AXSYS | anything (e.g. `ON`) |
+| `axsys/door/<id>/result` | AXSYS → app | `ON`, or `FAIL: <reason>` |
+| `axsys/ping` | app → AXSYS | anything |
+| `axsys/ping/result` | AXSYS → app | `ON`, or `FAIL: <reason>` |
+
+`<id>` is the door's AXSYS id (`doors.id`), not the port on the board. Find the ids
+with `SELECT id, name FROM doors ORDER BY id`. An id stays the same when a door is
+renamed, but a deleted door's id is never reused. Deleting a board deletes its
+doors, so re-adding a board gives its doors new ids. `axsys` is the default prefix
+(`MQTT_TOPIC_PREFIX`).
 
 ## Safeguards
 
 - **Allowlist:** only door ids in `MQTT_UNLOCK_DOORS` can be opened. The others
   get `FAIL: door not enabled for remote open`.
-- **Kill switch:** requests run as the AXSYS user `unlockr`. Deactivate it in
-  User Management and every phone open is refused straight away.
-- Retained messages are ignored on reconnect, requests sent while AXSYS is down
-  are dropped (not replayed later), and a repeat for the same door within 3 s
-  is ignored.
-- Lock down the broker (below), so only Unlockr can publish open requests.
+- **Kill switch:** requests run as the AXSYS user `unlockr` (`MQTT_UNLOCK_USER`).
+  Deactivate it in User Management and every MQTT open is refused straight away.
+- Retained messages are ignored on reconnect. The session is clean, so requests
+  sent while AXSYS is down are dropped rather than replayed later. A repeat for the
+  same door within 3 s is ignored.
+- Anyone who can publish to the broker can request an open, so require a password
+  on the broker and, ideally, an ACL (below).
 
-## Setup on bgweb
+## Setup
 
-1. **AXSYS user:** in User Management add user `unlockr`, role Operator, with a
-   long random password that nobody uses. It never signs in. It only has to
-   exist and be active.
+1. **AXSYS user:** in User Management add the user `unlockr`, role Operator, with a
+   long random password that nobody uses. It never signs in. It only has to exist
+   and be active.
 
-2. **Mosquitto:** the API container must reach the broker. On the host, add a
-   listener on the Docker bridge address (not on a public interface):
+2. **Broker:** the AXSYS API container must be able to reach it. With Mosquitto on
+   the same host:
+   - If the broker already has `listener 1883` with no address, it listens on every
+     address, including the Docker bridge. **Don't add a second `listener 1883`
+     line**: the port would be opened twice and Mosquitto won't start.
+   - If it listens on `127.0.0.1` only, change that to listen on the Docker bridge
+     too (`listener 1883 172.17.0.1` as well as `127.0.0.1`), and start Mosquitto
+     after Docker (`systemctl edit mosquitto` →
+     `[Unit]` `After=docker.service`).
+   - Optional ACL, giving each user only the topics it needs:
 
-   ```
-   # /etc/mosquitto/conf.d/axsys.conf
-   listener 1883 127.0.0.1
-   listener 1883 172.17.0.1
-   ```
+     ```
+     user <app's broker user>
+     topic write axsys/door/+/open
+     topic read  axsys/door/+/result
+     topic write axsys/ping
+     topic read  axsys/ping/result
 
-   Add a broker user for AXSYS, and restrict topics in the ACL file:
+     user axsys
+     topic read  axsys/door/+/open
+     topic write axsys/door/+/result
+     topic read  axsys/ping
+     topic write axsys/ping/result
+     ```
 
-   ```
-   user unlockr-user-name-from-unlockr-config
-   topic write axsys/door/+/open
-   topic read  axsys/door/+/result
+     An ACL file applies to every client, so add rules for your existing devices
+     too, or they will lose access.
 
-   user axsys
-   topic read  axsys/door/+/open
-   topic write axsys/door/+/result
-   ```
-
-3. **AXSYS `.env`:**
+3. **AXSYS `.env`**, then `tools/update-stack.sh deploy`:
 
    ```
    MQTT_URL=mqtt://host.docker.internal:1883
    MQTT_USERNAME=axsys
    MQTT_PASSWORD=...
-   MQTT_UNLOCK_DOORS=1-4,9-16
-   # MQTT_UNLOCK_SECONDS=5   relay time per open
+   MQTT_UNLOCK_DOORS=1-4,9-16      # ids and ranges
+   # MQTT_UNLOCK_SECONDS=5         relay time per open
    ```
 
-   `docker-compose.yml` maps `host.docker.internal` to the host for the API.
+   `docker-compose.yml` maps `host.docker.internal` to the host for the API. The log
+   then shows `listening on axsys/door/+/open and axsys/ping for doors …`.
 
-4. **Unlockr `config.json`:** in each device, change only the topics. For example:
+4. **The app.** For Unlockr, each device in `config.json` points at a door's topics:
 
    ```json
-   "l-door-N1": {
-       "name": "Garage: Door N1",
+   "front-gate": {
+       "name": "Front Gate",
        "powercmd": {
-           "send": { "topic": "axsys/door/9/open",   "message": "ON" },
-           "recv": { "topic": "axsys/door/9/result", "message": "ON" }
+           "send": { "topic": "axsys/door/1/open",   "message": "ON" },
+           "recv": { "topic": "axsys/door/1/result", "message": "ON" }
        },
-       "acl": { ... unchanged ... }
+       "acl": { "default": "deny", "allow": { "groups": [ "residents" ] } }
    }
    ```
 
-   | Unlockr device | AXSYS door id |
-   |---|---|
-   | garage1-21 | 1 · 1-21 Garage Roller |
-   | garage22-32 | 2 · 22-32 Garage Roller |
-   | garage33-50 | 3 · 33-50 Garage Roller (relay 3; was named "Visitor Gate") |
-   | carpark-visitor | 4 · Visitor Gate, the slider (relay 4; was named "Roller Spare") |
-   | l-door-N1, N2 | 9, 10 |
-   | l-door-E1, E2, E3 | 11, 12, 13 |
-   | l-door-S1, S2, S3 | 14, 15, 16 |
+   Unlockr's own `acl` still decides who sees and can press each button. Restart
+   Unlockr after editing.
 
-   Restart Unlockr. Move one door first, test it, then the rest.
+## Moving from relay boards
 
-5. **Remove the old relays** (IoToro, Tasmota) from the door wiring once every
-   door works through AXSYS.
+If the doors are already opened by relay boards, switch them over without
+rewiring anything first:
 
-## Health ping (Unlockr "Test: MQTT Ping")
+1. Add test copies of a few devices in the app, pointing at AXSYS, visible only
+   to you. Check that each opens the right physical door and shows in AXSYS
+   history.
+2. Switch the real devices one group at a time, by changing only their topics.
+   Keep the old relays wired. Rolling back means putting the old topics back.
+3. Remove the old relays once everything has run cleanly for a week or two.
+
+## Health ping
 
 Any message on `axsys/ping` is answered on `axsys/ping/result`:
 
@@ -103,8 +135,8 @@ Any message on `axsys/ping` is answered on `axsys/ping/result`:
 - `FAIL: no boards connected`: the adapter answered, but no board is connected
 
 It opens nothing, needs no `unlockr` user and writes no audit entry. Retained
-messages are ignored, and repeats within 3 s are ignored. Failures are logged as
-`[mqtt-unlock] ping: …`. The Unlockr entry:
+messages and repeats within 3 s are ignored. Failures are logged as
+`[mqtt-unlock] ping: …`. As an Unlockr device:
 
 ```json
 "test-mqtt-ping": {
@@ -113,7 +145,7 @@ messages are ignored, and repeats within 3 s are ignored. Failures are logged as
         "send": { "topic": "axsys/ping",        "message": "" },
         "recv": { "topic": "axsys/ping/result", "message": "ON" }
     },
-    "acl": { "default": "deny", "allow": { "users": [ "jeremy", "davew", "unlockr_monitoring" ] } }
+    "acl": { "default": "deny", "allow": { "groups": [ "administrator" ] } }
 }
 ```
 
@@ -123,10 +155,9 @@ Because `recv` expects exactly `ON`, Unlockr shows a `FAIL: …` reply as a fail
 ## Checking
 
 ```
-mosquitto_sub -v -t 'axsys/door/+/result'      # on bgweb
-mosquitto_pub -t axsys/door/9/open -m ON -u ... -P ...
-docker logs axsys-api | grep mqtt-unlock
+mosquitto_sub -v -t 'axsys/#' -u ... -P ...
+mosquitto_pub -t axsys/door/1/open -m ON -u ... -P ...
+docker logs axsys-api 2>&1 | grep mqtt-unlock
 ```
 
-Startup logs `listening on axsys/door/+/open and axsys/ping for doors …`. A refusal is logged
-with its reason and sent to Unlockr as `FAIL: <reason>`.
+A refusal is logged with its reason and sent back as `FAIL: <reason>`.

@@ -1,5 +1,5 @@
 'use strict';
-// Remote door opens requested over MQTT, for the Unlockr phone app on bgweb.
+// Remote door opens requested over MQTT, e.g. from the Unlockr phone app (github.com/jeremyvisser/unlockr).
 //
 // Unlockr publishes a fixed message to a topic per door and waits for a reply
 // on a second topic. AXSYS listens on
