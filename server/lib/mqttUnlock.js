@@ -19,6 +19,12 @@
 //     while AXSYS was down are dropped rather than replayed later.
 //   - A repeat request for the same door within MQTT_UNLOCK_DEBOUNCE_MS is ignored.
 //
+// Health ping (Unlockr's "Test: MQTT Ping"): any message on <prefix>/ping is
+// answered on <prefix>/ping/result with ON when the zkteco adapter answers and
+// at least one board is connected, else FAIL: adapter unreachable / FAIL: no
+// boards connected. Nothing is opened, so no user check and no audit entry;
+// retained messages and repeats within the debounce are ignored, as for opens.
+//
 // Off unless MQTT_URL is set. See docs/UNLOCKR.md.
 
 const DEFAULT_PREFIX = 'axsys';
@@ -53,6 +59,7 @@ function doorIdFromTopic(topic, prefix = DEFAULT_PREFIX) {
  *   supports(type, feat)  → bool
  *   audit(req, action, detail)
  *   publish(topic, message)
+ *   health()              → adapter GET /health: { status, body: { connected, ... } }
  *   now()                 → ms (for the debounce)
  * cfg: { prefix, doors:Set, username, seconds, debounceMs, log }
  */
@@ -62,8 +69,46 @@ function makeHandler(deps, cfg) {
   const log = cfg.log || console;
   const now = deps.now || Date.now;
   const lastOpen = new Map(); // door id → ms of the last accepted request
+  let lastPing = -Infinity;
+
+  async function ping(packet) {
+    if (packet.retain) return { ignored: 'retained' };
+    const t = now();
+    if (t - lastPing < debounceMs) return { ignored: 'repeat' };
+    lastPing = t;
+    const reply = msg => deps.publish(`${prefix}/ping/result`, msg);
+    let res;
+    try {
+      res = await deps.health();
+    } catch (err) {
+      log.warn(`[mqtt-unlock] ping: adapter unreachable (${err.message})`);
+      await reply('FAIL: adapter unreachable');
+      return { ok: false, reason: 'adapter unreachable' };
+    }
+    if (!res || res.status !== 200 || !res.body || typeof res.body !== 'object') {
+      log.warn(`[mqtt-unlock] ping: adapter unreachable (status ${res && res.status})`);
+      await reply('FAIL: adapter unreachable');
+      return { ok: false, reason: 'adapter unreachable' };
+    }
+    if (!(Number(res.body.connected) > 0)) {
+      log.warn(`[mqtt-unlock] ping: no boards connected (${Number(res.body.controllers) || 0} configured)`);
+      await reply('FAIL: no boards connected');
+      return { ok: false, reason: 'no boards connected' };
+    }
+    await reply('ON');
+    return { ok: true };
+  }
 
   return async function handle(topic, payload, packet = {}) {
+    if (topic === `${prefix}/ping`) {
+      try {
+        return await ping(packet);
+      } catch (err) {
+        log.warn(`[mqtt-unlock] ping failed: ${err.message}`);
+        await deps.publish(`${prefix}/ping/result`, `FAIL: ${err.message}`);
+        return { ok: false, reason: err.message };
+      }
+    }
     const doorId = doorIdFromTopic(topic, prefix);
     if (doorId == null) return { ignored: 'topic' };
     if (packet.retain) {
@@ -145,6 +190,7 @@ function start(env = process.env) {
   const { forDoor } = require('./drivers');
   const { supports } = require('./boardTypes');
   const { audit } = require('../middleware/audit');
+  const { zkCall } = require('../adapterClient');
 
   const client = mqtt.connect(cfg.url, {
     username: cfg.mqttUser,
@@ -161,14 +207,15 @@ function start(env = process.env) {
     forDoor,
     supports,
     audit,
+    health: () => zkCall('/health', null, 'GET', 3000),
     publish: (topic, msg) => new Promise(res => client.publish(topic, msg, { qos: 1 }, () => res())),
   }, cfg);
 
-  const sub = `${cfg.prefix}/door/+/open`;
+  const subs = [`${cfg.prefix}/door/+/open`, `${cfg.prefix}/ping`];
   client.on('connect', () => {
-    client.subscribe(sub, { qos: 1 }, err => {
-      if (err) console.error(`[mqtt-unlock] subscribe ${sub} failed: ${err.message}`);
-      else console.log(`[mqtt-unlock] listening on ${sub} for doors ${[...cfg.doors].join(',')} as "${cfg.username}"`);
+    client.subscribe(subs, { qos: 1 }, err => {
+      if (err) console.error(`[mqtt-unlock] subscribe ${subs.join(', ')} failed: ${err.message}`);
+      else console.log(`[mqtt-unlock] listening on ${subs.join(' and ')} for doors ${[...cfg.doors].join(',')} as "${cfg.username}"`);
     });
   });
   client.on('error', err => console.error(`[mqtt-unlock] ${err.message}`));

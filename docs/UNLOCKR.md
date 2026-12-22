@@ -94,6 +94,32 @@ and AXSYS keeps an audit entry "Remote unlock · <door> · via MQTT" under the
 5. **Remove the old relays** (IoToro, Tasmota) from the door wiring once every
    door works through AXSYS.
 
+## Health ping (Unlockr "Test: MQTT Ping")
+
+Any message on `axsys/ping` is answered on `axsys/ping/result`:
+
+- `ON`: the zkteco adapter answered and at least one board is connected
+- `FAIL: adapter unreachable`: the adapter didn't answer, timed out or returned an error
+- `FAIL: no boards connected`: the adapter answered, but no board is connected
+
+It opens nothing, needs no `unlockr` user and writes no audit entry. Retained
+messages are ignored, and repeats within 3 s are ignored. Failures are logged as
+`[mqtt-unlock] ping: …`. The Unlockr entry:
+
+```json
+"test-mqtt-ping": {
+    "name": "Test: MQTT Ping",
+    "powercmd": {
+        "send": { "topic": "axsys/ping",        "message": "" },
+        "recv": { "topic": "axsys/ping/result", "message": "ON" }
+    },
+    "acl": { "default": "deny", "allow": { "users": [ "jeremy", "davew", "unlockr_monitoring" ] } }
+}
+```
+
+Because `recv` expects exactly `ON`, Unlockr shows a `FAIL: …` reply as a failure
+("timeout waiting for message"). The reason is in the AXSYS log.
+
 ## Checking
 
 ```
@@ -102,5 +128,5 @@ mosquitto_pub -t axsys/door/9/open -m ON -u ... -P ...
 docker logs axsys-api | grep mqtt-unlock
 ```
 
-Startup logs `listening on axsys/door/+/open for doors …`. A refusal is logged
+Startup logs `listening on axsys/door/+/open and axsys/ping for doors …`. A refusal is logged
 with its reason and sent to Unlockr as `FAIL: <reason>`.
