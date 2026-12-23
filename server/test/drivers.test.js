@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { zktecoDriver, READ_TIMEOUT_MS, WIPE_TIMEOUT_MS } = require('../lib/drivers/zkteco');
+const { zktecoDriver, READ_TIMEOUT_MS, WIPE_TIMEOUT_MS, UNLOCK_TIMEOUT_MS } = require('../lib/drivers/zkteco');
 const { mqttDriver } = require('../lib/drivers/mqtt');
 const { forDevice, forDoor, isOk, errorOf, bodyOf, withRetry } = require('../lib/drivers');
 
@@ -34,6 +34,7 @@ test('zkteco: writes are POSTs carrying the board target', async () => {
   ]);
   for (const c of calls) assert.equal(c.body.controllerSn, 'Gate');
   assert.deepEqual(calls[0].body, { ...target, doorNumber: 2, seconds: 9 });
+  assert.equal(calls[0].timeoutMs, UNLOCK_TIMEOUT_MS, 'an open outlasts the adapter\'s hold while a board reconnects');
   assert.deepEqual(calls[1].body, { ...target, doorNumber: 1, open: true, tz: 3 });
   assert.deepEqual(calls[3].body, { ...target, options: { AntiPassback: 1 } });
   assert.deepEqual(calls[5].body, { ...target, pin: 401 }, 'pin sent as a number');
@@ -59,6 +60,14 @@ test('zkteco: wipe gets the long timeout', async () => {
   const { calls, call } = recorder();
   await zktecoDriver(dev, call).wipe();
   assert.deepEqual(calls[0], { path: '/clear', body: target, method: 'POST', timeoutMs: WIPE_TIMEOUT_MS });
+});
+
+test('zkteco: unlock passes receivedAt (the hold is counted from it) and a 23 s call timeout', async () => {
+  const { calls, call } = recorder();
+  await zktecoDriver(dev, call).unlock({ doorNumber: 3, seconds: 5, receivedAt: 1234 });
+  assert.deepEqual(calls[0].body, { ...target, doorNumber: 3, seconds: 5, receivedAt: 1234 });
+  assert.equal(UNLOCK_TIMEOUT_MS, 23000);
+  assert.equal(calls[0].timeoutMs, 23000);
 });
 
 test('zkteco: a board with no name is addressed by its IP', async () => {

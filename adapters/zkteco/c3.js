@@ -33,6 +33,8 @@ const HANDSHAKE_TIMEOUT_MS = 15000;
 // A whole connect attempt (TCP connect + handshake) never takes longer than this; then it fails
 // and the adapter retries. Variant A's handshake can take up to 3 x 15 s.
 const CONNECT_DEADLINE_MS  = parseInt(process.env.ZK_CONNECT_DEADLINE_MS || '60000', 10);
+// Polls in a row that get no reply before a connected board is treated as down (0 = never).
+const POLL_MISS_LIMIT      = (n => (Number.isFinite(n) && n >= 0 ? n : 3))(parseInt(process.env.ZK_POLL_MISS_LIMIT, 10));
 const A_FULL_INIT = process.env.ZK_A_FULL_INIT !== 'false';
 
 // Binary framing markers
@@ -428,18 +430,23 @@ class C3Controller extends EventEmitter {
   }
 
   // ── Connection ──────────────────────────────────────────────────────────
-  async connect() {
+  // opts.timeoutMs: socket idle timeout while this attempt connects (default ZK_TIMEOUT_MS). The
+  // adapter passes a short one right after a variant B board drops its session: during the board's
+  // reset it accepts TCP and then says nothing, and a short timeout lets the next attempt start
+  // sooner. Once the handshake is done the session goes back to ZK_TIMEOUT_MS.
+  async connect({ timeoutMs = ZK_TIMEOUT_MS } = {}) {
     // A new socket means a fresh byte stream — drop any residue left in the
     // receive buffer by the previous connection (leftovers here have been
     // known to make reconnects read stale schema bytes as the challenge).
     this.buffer = Buffer.alloc(0);
     this._failReaders(new Error(`${this.name}: reconnecting`));
+    this._pollMisses = 0;
     const prev = this.socket;
     if (prev && !prev.destroyed) { this.socket = null; try { prev.destroy(); } catch (_) {} } // retired: its handlers ignore it
     return new Promise((resolve, reject) => {
       const sock = new net.Socket();
       this.socket = sock;
-      sock.setTimeout(ZK_TIMEOUT_MS);
+      sock.setTimeout(timeoutMs);
       const born = Date.now();
       this._born = born;
       this._lastSent = null;
@@ -462,6 +469,7 @@ class C3Controller extends EventEmitter {
         if (settled) return;
         settled = true;
         clearTimeout(deadline);
+        if (timeoutMs !== ZK_TIMEOUT_MS) sock.setTimeout(ZK_TIMEOUT_MS);
         this.connected = true;
         this.emit('connected', this.name);
         resolve(true);
@@ -469,7 +477,7 @@ class C3Controller extends EventEmitter {
       deadline = setTimeout(() => fail(new Error(`${this.name}: connect attempt unfinished after ${CONNECT_DEADLINE_MS} ms`)), CONNECT_DEADLINE_MS);
       if (deadline.unref) deadline.unref();
 
-      this._wireSocket(sock, born, { pending: () => !settled, fail });
+      this._wireSocket(sock, born, { pending: () => !settled, fail, timeoutMs });
       sock.connect(this.port, this.ip, async () => {
         this._recordWrites(sock, born);
         try {
@@ -497,7 +505,7 @@ class C3Controller extends EventEmitter {
     sock.on('close', hadError => console.log(`[C3] ${this.name}: socket closed${hadError ? ' with error' : ''} after ${Date.now() - born}ms${live() ? '' : ' (retired session)'}`));
     sock.on('timeout', () => {
       if (live() && attempt && attempt.pending()) {
-        attempt.fail(new Error(`${this.name}: no reply within ${ZK_TIMEOUT_MS} ms while connecting`));
+        attempt.fail(new Error(`${this.name}: no reply within ${attempt.timeoutMs || ZK_TIMEOUT_MS} ms while connecting`));
         return;
       }
       try { sock.destroy(); } catch (_) {}   // the close handler reports it
@@ -551,6 +559,7 @@ class C3Controller extends EventEmitter {
     this.socket = sock;
     this.buffer = fresh.buffer;
     this._readers = [];
+    this._pollMisses = 0;
     this.variant = fresh.variant;
     this._sessionId = fresh._sessionId;
     this._msgSeq = fresh._msgSeq;
@@ -879,8 +888,28 @@ class C3Controller extends EventEmitter {
     // with event=0xFF. (Confirmed live on .192, variant B, 2026-11-15; variant A
     // uses the same record without the token — to be confirmed on .191.)
     const poll = await this._poll0B();
-    if (!poll || !poll.length) return;     // board silent — handled by reconnect logic
+    // _poll0B resolves '' (not a Buffer) when nothing came back within its timeout. A board that
+    // stops answering while the TCP session still looks open (cable pulled, traffic blocked: tested
+    // in production 2026-12-23, nothing was logged for 70 s and the session came back only 51 s after
+    // the block was lifted) is treated as down after POLL_MISS_LIMIT polls in a row, so the normal
+    // reconnect path runs and door opens wait or fail instead of queueing on a dead socket.
+    if (!Buffer.isBuffer(poll)) {
+      this._pollMisses = (this._pollMisses || 0) + 1;
+      if (POLL_MISS_LIMIT > 0 && this._pollMisses >= POLL_MISS_LIMIT && this.connected) this._dropSilent();
+      return;
+    }
+    this._pollMisses = 0;
+    if (!poll.length) return;
     this._parseRtRecords(poll);
+  }
+
+  // The board stopped answering: end the session the same way a closed socket does.
+  _dropSilent() {
+    const sock = this.socket;
+    console.warn(`[C3] ${this.name}: ${this._pollMisses} polls in a row unanswered - treating the board as down and reconnecting`);
+    this._pollMisses = 0;
+    this.connected = false;
+    if (sock) { try { sock.destroy(); } catch (_) {} }   // its close handler emits 'disconnected'
   }
 
   // Record layout (16 bytes, little-endian):
@@ -1268,7 +1297,12 @@ class C3Controller extends EventEmitter {
   // which hid a door-first bug: `02 01 01 05 00` is another operation, which
   // the board ACKs and ignores, so doors 2-4 never opened. The 0x05 frame is
   // answered by a standard 0xC8 ACK and takes effect immediately.
-  async openDoor(doorNumber, seconds = 5) {
+  //
+  // opts.deadline (ms since epoch): if the frame cannot go out by then (the board was reconnecting,
+  // or the open was queued behind other commands), it is not sent at all and the call throws an
+  // error with code EXPIRED. opts.cancelled(): true when the caller has gone away; same result.
+  // opts.onSend(): called just before the frame is written.
+  async openDoor(doorNumber, seconds = 5, { deadline = null, cancelled = null, onSend = null } = {}) {
     // The door-open is the binary CMD 0x05 CONTROL_OUTPUT frame. Variant A boards
     // (.101) use a 5-byte payload [door][1][1][delay][0]; variant B boards
     // (.102/.105) prepend the 4-byte rolling session token before the same tail
@@ -1281,10 +1315,17 @@ class C3Controller extends EventEmitter {
     this._lastOpenAt = Date.now();
     // The token is taken when the frame is actually sent (inside the exclusive section): an open
     // that waited behind another command, or behind a session recycle, must carry the token of
-    // the session it goes out on.
-    await this._sendBinary(CMD.CONTROL_OUTPUT, () => (this.variant === 'B'
-      ? Buffer.concat([Buffer.from(this._nextToken()), tail])
-      : tail));
+    // the session it goes out on. The deadline is checked there too, just before the write.
+    await this._sendBinary(CMD.CONTROL_OUTPUT, () => {
+      if ((deadline != null && Date.now() > deadline) || (cancelled && cancelled())) {
+        const err = new Error(`${this.name}: board reconnecting - open dropped, its wait ran out`);
+        err.code = 'EXPIRED';
+        throw err;
+      }
+      if (onSend) onSend();
+      return this.variant === 'B' ? Buffer.concat([Buffer.from(this._nextToken()), tail]) : tail;
+    });
+    this._lastOpenAt = Date.now();
     return true;
   }
 
@@ -1293,7 +1334,11 @@ class C3Controller extends EventEmitter {
   // CMD 0x05 whose reply is a plain 0xC8 ACK, not an ASCII text response.
   async _sendBinary(cmd, payload, timeoutMs = ZK_TIMEOUT_MS, quietMs = 150) {
     return this._runExclusive(async () => {
-      if (!this.socket || !this.socket.writable) throw new Error(`${this.name}: not connected`);
+      if (!this.socket || !this.socket.writable || !this.connected) {
+        const err = new Error(`${this.name}: not connected`);
+        err.code = 'ENOTCONN';     // nothing was written: safe to try again on the next session
+        throw err;
+      }
       const body = typeof payload === 'function' ? payload() : payload;
       const pending = this._collectResponse(timeoutMs, quietMs, false, false);
       this.socket.write(buildFrame(cmd, body));
@@ -1691,6 +1736,92 @@ class C3Controller extends EventEmitter {
       });
     } catch (_) {}
   }
+
+  // ── Device parameters (read-only) ───────────────────────────────────────
+  // PullSDK GetDeviceParam: CMD 0x04 with the parameter names, comma-separated, no newline;
+  // the board answers `name=value,name=value,...`. Captured from ZKBio adding a board
+  // (addtest.pcapng): `~SerialNumber,FirmVer,...` → `~SerialNumber=DGD…,FirmVer=AC Ver 5.4.3.2001
+  // Sep 25 2019,...`. Variant B frames carry the rolling token. Names the board does not know
+  // come back empty or are left out. Returns { name: value } ({} if the board stays silent).
+  async readParams(names, timeoutMs = 3000) {
+    const out = {};
+    // ZKBio asks for at most ~350 bytes of names per request.
+    const batches = [];
+    let cur = [];
+    for (const n of names) {
+      if (cur.length && cur.join(',').length + n.length + 1 > 340) { batches.push(cur); cur = []; }
+      cur.push(n);
+    }
+    if (cur.length) batches.push(cur);
+    for (const batch of batches) {
+      const raw = await this._runExclusive(async () => {
+        if (!this.socket || !this.socket.writable) throw new Error(`${this.name}: not connected`);
+        const text = Buffer.from(batch.join(','), 'ascii');
+        const payload = this._hasSession() ? Buffer.concat([Buffer.from(this._nextToken()), text]) : text;
+        const pending = this._collectResponse(timeoutMs, 250, false, true);
+        this.socket.write(buildFrame(CMD.SET_PARAM, payload));
+        return pending;
+      });
+      if (!Buffer.isBuffer(raw)) continue;              // no reply
+      const frames = raw.frames && raw.frames.length ? raw.frames : [raw];
+      const body = frames.map(f => (this._hasSession() && f.length >= 4 ? f.subarray(4) : f).toString('ascii')).join('');
+      Object.assign(out, parseParams(body));
+    }
+    return out;
+  }
+
+  // Firmware version and a few identity fields, read once per adapter run and kept on the
+  // controller (GET /devices shows them). At most 3 tries, so a board that ignores the request
+  // is not asked again on every reconnect. Never throws.
+  async readDeviceInfo() {
+    if (this.firmware || (this._infoTries || 0) >= 3) return this.deviceInfo || null;
+    this._infoTries = (this._infoTries || 0) + 1;
+    try {
+      const p = await this.readParams(DEVICE_INFO_PARAMS);
+      if (!p.FirmVer) {
+        console.warn(`[C3] ${this.name}: firmware version not read (no reply to the device parameter request)`);
+        return null;
+      }
+      this.firmware = p.FirmVer;
+      this.deviceInfo = p;
+      console.log(`[C3] ${this.name}: firmware ${p.FirmVer} (${p['~DeviceName'] || '?'}, serial ${p['~SerialNumber'] || '?'}, variant ${this.variant}, MachineType ${p.MachineType || '?'})`);
+      return p;
+    } catch (err) {
+      console.warn(`[C3] ${this.name}: firmware version not read: ${err.message}`);
+      return null;
+    }
+  }
+}
+
+// What readDeviceInfo asks for.
+const DEVICE_INFO_PARAMS = ['~SerialNumber', 'FirmVer', '~DeviceName', 'MachineType', 'LockCount', 'ReaderCount'];
+
+// Every parameter name ZKBio reads when it adds a board (addtest.pcapng), for GET /params. Door
+// parameters are added per door by the route.
+const KNOWN_PARAMS = [
+  '~SerialNumber', 'FirmVer', 'RS232BaudRate', '~DeviceName', 'LockCount', 'ReaderCount', 'AuxInCount', 'AuxOutCount',
+  'MachineType', '~IsOnlyRFMachine', '~MaxUserCount', '~MaxAttLogCount', '~MaxUserFingerCount', 'MThreshold', '~ZKFPVersion',
+  'BackupTime', 'Door4ToDoor2', 'IPAddress', 'GATEIPAddress', 'NetMask', 'SimpleEventType', 'FvFunOn', 'PC485AsInbio485',
+  'MasterInbio485', 'DeviceID', '~CardFormatFunOn', '~Ext485ReaderFunOn',
+  '~RFCardOn', 'FaceFunOn', 'CompatOldFirmware', 'FingerFunOn', 'VerifyStyles', 'EventTypes', 'RS485On', 'RS232On',
+  'ExtAuxBoardFunOn', 'MaxExtLockCount', 'MaxExtReaderCount', 'MaxExtAuxInCount', 'MaxExtAuxOutCount', 'Language',
+  '~Dm10LockFunOn', 'BiometricType', 'BiometricVersion', 'BiometricMaxCount', 'BiometricUsedCount',
+  'WirelessSSID', 'WirelessAddr', 'WirelessMask', 'WirelessGateWay', 'WIFI', 'WirelessOn',
+];   // WirelessKey (the Wi-Fi password) deliberately left out
+const DOOR_PARAMS = ['ForcePassWord', 'SupperPassWord', 'CloseAndLock', 'SensorType', 'Drivertime', 'Detectortime',
+  'VerifyType', 'MultiCardOpenDoor', 'FirstCardOpenDoor', 'ValidTZ', 'KeepOpenTimeZone', 'Intertime', 'CancelKeepOpenDay'];
+
+// `a=1,b=AC Ver 5.4,c=` → { a: '1', b: 'AC Ver 5.4', c: '' }. A part with no `=` belongs to the
+// value before it (a value that itself held a comma).
+function parseParams(text) {
+  const out = {};
+  let last = null;
+  for (const part of String(text || '').replace(/\0/g, '').trim().split(',')) {
+    const i = part.indexOf('=');
+    if (i > 0) { last = part.slice(0, i).trim(); out[last] = part.slice(i + 1).trim(); }
+    else if (last && part) out[last] += `,${part}`;
+  }
+  return out;
 }
 
 // AXSYS sends validity as ZKBio-style seconds; the board stores plain YYYYMMDD (confirmed by SDK
@@ -1814,4 +1945,4 @@ function buildIntVal(n) {
   return Buffer.concat([Buffer.from([bytes]), le]);
 }
 
-module.exports = { NOT_AN_OPEN, rtRecordSize, decodeRtRecord, A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };
+module.exports = { parseParams, KNOWN_PARAMS, DOOR_PARAMS, DEVICE_INFO_PARAMS, NOT_AN_OPEN, rtRecordSize, decodeRtRecord, A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };

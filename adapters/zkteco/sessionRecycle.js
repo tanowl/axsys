@@ -1,6 +1,13 @@
 'use strict';
 // Planned session recycle for variant B boards (make-before-break).
 //
+// ⚠ Leave this off: it does not help on the production B boards. Tested in production (2026-12-23): the
+// hourly drop is the BOARD resetting its communications on its own (a "Device Start" record, event
+// 206, each time; ~every 60 min timed from its previous reset), not a session age limit. Doors 1-4
+// was recycled 13 times (0.9 s overlap, no failures) and still dropped 15 times. What shortens the
+// gap instead: the fast reconnect (reconnectPolicy.js) and holding phone opens until the board is
+// back (ZK_OPEN_WAIT_MS, controlServer.js). Kept in case other firmware does have a session limit.
+//
 // Variant B boards end every session about 60 minutes after connect (sometimes after 20-32 min),
 // and a phone open that arrives before the adapter has reconnected fails. Measured on bgweb
 // (2026-12-23): B boards accept a second TCP connection alongside a live one, and after a

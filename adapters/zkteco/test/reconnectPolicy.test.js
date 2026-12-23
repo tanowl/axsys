@@ -59,3 +59,20 @@ test('settings come from the environment, with safe defaults', () => {
   assert.equal(p.fastMs, 500);
   assert.equal(p.fastWindowMs, 30000);
 });
+
+test('fast connect timeout: 2 s for a variant B board inside the window, else the normal one', () => {
+  const p = reconnectPolicy({ fastWindowMs: 30000, fastMs: 1000, fastConnectTimeoutMs: 2000 });
+  assert.equal(p.connectTimeout({ now: 5000, droppedAt: 0, variant: 'B' }), 2000);
+  assert.equal(p.connectTimeout({ now: 31000, droppedAt: 0, variant: 'B' }), null, 'past the window');
+  assert.equal(p.connectTimeout({ now: 5000, droppedAt: null, variant: 'B' }), null, 'never up since start: adapter start');
+  assert.equal(p.connectTimeout({ now: 5000, droppedAt: 0, variant: 'A' }), null, 'variant A keeps its handshake time');
+  const off = reconnectPolicy({ fastConnectTimeoutMs: 0 });
+  assert.equal(off.connectTimeout({ now: 5000, droppedAt: 0, variant: 'B' }), null, '0 = off');
+});
+
+test('in the window, attempts start at most fastMs apart: a 2 s timeout is retried at once', () => {
+  const p = P();
+  assert.equal(p.afterFailure({ now: 5000, droppedAt: 0, backoff: 5000, attemptMs: 0 }).delay, 1000, 'refused: 1 s');
+  assert.equal(p.afterFailure({ now: 5000, droppedAt: 0, backoff: 5000, attemptMs: 2000 }).delay, 0, 'timed out: at once');
+  assert.equal(p.afterFailure({ now: 5000, droppedAt: 0, backoff: 5000, attemptMs: 400 }).delay, 600);
+});

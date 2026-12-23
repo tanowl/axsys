@@ -12,23 +12,31 @@ const { test, mock, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { C3Controller } = require('../c3');
 
-let script, attempts;
+let script, attempts, timeouts;
 const realConnect = C3Controller.prototype.connect;
 
 beforeEach(() => {
   mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
-  script = []; attempts = [];
+  script = []; attempts = []; timeouts = [];
   // Each attempt takes the next outcome: 'ok' = handshake done, 'refuse' = ECONNREFUSED.
   // A refusal fires the same events a real socket does (error, then close) before rejecting.
-  C3Controller.prototype.connect = async function () {
+  // 'silent' = TCP accepted but no answer: fails after the attempt's timeout (the board mid-reset).
+  C3Controller.prototype.connect = async function (opts = {}) {
     attempts.push(Date.now());
+    timeouts.push(opts.timeoutMs ?? null);
     const outcome = script.shift() || 'refuse';
     if (outcome === 'ok') { this.connected = true; this.emit('connected', this.name); return true; }
+    if (outcome === 'silent') {
+      const ms = opts.timeoutMs || 10000;
+      await new Promise(r => setTimeout(r, ms));
+      throw new Error(`no reply within ${ms} ms while connecting`);
+    }
     this.emit('error', { controller: this.name, error: 'connect ECONNREFUSED' });
     this.emit('disconnected', this.name);
     throw new Error('connect ECONNREFUSED');
   };
   C3Controller.prototype.syncTime = async () => {};
+  C3Controller.prototype.readDeviceInfo = async () => null;   // the firmware read at connect
   C3Controller.prototype.pollCatchUp = async () => {};
 });
 
@@ -83,5 +91,37 @@ test('a board that never came up keeps the plain doubling backoff', async () => 
   const c = start('B board 3');
   await tick(40000, 500);
   assert.deepEqual(attempts.map(t => t - attempts[0]), [0, 5000, 15000, 35000]);
+  c.stopAdapter();
+});
+
+test('drop, refused x3, then silent accepts: 2 s attempts back to back, reconnected on the first ready one', async () => {
+  // A production reset: FIN, ECONNREFUSED ~3 s, then accepted-but-silent until the board is ready.
+  script = ['ok', 'refuse', 'refuse', 'refuse', 'silent', 'silent', 'silent', 'ok'];
+  const c = start('B board 4');
+  await tick(100);
+  const dropAt = Date.now();
+  c.connected = false;
+  c.emit('disconnected', c.name);
+  await tick(15000, 10);
+  const rel = attempts.slice(1).map(t => t - dropAt);
+  const want = [1000, 2000, 3000, 4000, 6000, 8000, 10000];
+  assert.equal(rel.length, want.length, `attempts at ${rel}`);
+  rel.forEach((t, i) => assert.ok(Math.abs(t - want[i]) <= 50, `attempt ${i + 1} at ${t} ms, want ~${want[i]}`));
+  assert.deepEqual(timeouts.slice(1), [2000, 2000, 2000, 2000, 2000, 2000, 2000], 'short connect timeout in the window');
+  assert.equal(timeouts[0], null, 'adapter start: the normal timeout');
+  assert.ok(c.connected);
+  // With the old 10 s timeout the same board would be back only at 4 + 10 + 10 + 10 = 34 s.
+  c.stopAdapter();
+});
+
+test('a variant A board keeps the normal connect timeout after a drop', async () => {
+  script = ['ok', 'refuse', 'ok'];
+  const c = start('A board');
+  await tick(100);
+  c.variant = 'A';
+  c.connected = false;
+  c.emit('disconnected', c.name);
+  await tick(6000);
+  assert.deepEqual(timeouts, [null, null, null]);
   c.stopAdapter();
 });

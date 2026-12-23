@@ -152,6 +152,33 @@ messages and repeats within 3 s are ignored. Failures are logged as
 Because `recv` expects exactly `ON`, Unlockr shows a `FAIL: …` reply as a failure
 ("timeout waiting for message"). The reason is in the AXSYS log.
 
+## Board reconnecting: keep the timeouts in step
+
+Some ZKTeco C3 boards (variant B firmware) reset their network connection by themselves
+about once an hour, and are unreachable for about 15-17 s each time. An open that arrives
+during that gap is **held** until the board is back, then sent. It is **never sent after the
+hold has run out**: AXSYS drops it and replies `FAIL: board reconnecting`, so a gate cannot
+move after the app has already shown an error.
+
+The hold is counted from when AXSYS received the MQTT message, including any time the open
+spent queued behind another command for the same board. Three timeouts must stay in this
+order:
+
+| | Setting | Default |
+|---|---|---|
+| Hold at the zkteco adapter | `ZK_OPEN_WAIT_MS` (adapter) | 20 s |
+| AXSYS server's call to the adapter | `ZK_UNLOCK_CALL_TIMEOUT_MS` (server) | 23 s |
+| The app's wait for the `result` reply | in the app's config | must be about **25 s** or more |
+
+**hold < server call < app wait.** If the app gives up first, it shows an error even
+though the door may open a few seconds later, and users press again. If the server call
+times out first, the reply is `FAIL: controller unreachable (Adapter timeout)` and no
+open is sent after that, because the adapter's hold has the earlier deadline.
+
+With the defaults, a press during a reset opens the door after at most about 17 s, and
+a press at any other time opens it at once. The same hold applies to the Unlock button in
+the web UI.
+
 ## Checking
 
 ```
@@ -160,4 +187,10 @@ mosquitto_pub -t axsys/door/1/open -m ON -u ... -P ...
 docker logs axsys-api 2>&1 | grep mqtt-unlock
 ```
 
-A refusal is logged with its reason and sent back as `FAIL: <reason>`.
+A refusal is logged with its reason and sent back as `FAIL: <reason>`. A held open is
+logged by the adapter as `Unlock … → ok (held N s for the board)`, a dropped one as
+`Unlock … dropped, not sent`:
+
+```
+docker logs axsys-zkteco 2>&1 | grep -E 'Unlock|reconnected after'
+```

@@ -64,6 +64,13 @@ committed or copied between machines.
 | `ADAPTER_READ_ONLY` | `false` | `true`: AXSYS never writes to the boards (cards, door options, schedules). Door open, monitoring and history still work. Writes are refused with HTTP 423 |
 | `PROTECT_BOARD_TIMEZONES` | empty | Comma list of board timezone ids AXSYS must never overwrite (e.g. timezones programmed by other software) |
 | `POLL_INTERVAL_MS` | `5000` | Live poll interval for newer (variant B) boards |
+| `ZK_OPEN_WAIT_MS` | `20000` | How long a door open waits for its board to (re)connect, counted from when AXSYS received the request. Never sent later: the reply is 503 / `FAIL: board reconnecting`. Keep it below `ZK_UNLOCK_CALL_TIMEOUT_MS` and the phone app's wait ([UNLOCKR.md](UNLOCKR.md)) |
+| `ZK_UNLOCK_CALL_TIMEOUT_MS` | `23000` | (server) How long the API waits for the driver to answer a door open |
+| `ZK_FAST_RETRY_WINDOW_MS` | `30000` | After a session that was up drops, retry quickly for this long |
+| `ZK_FAST_RETRY_MS` | `1000` | Inside that window, connect attempts start at most this far apart |
+| `ZK_FAST_CONNECT_TIMEOUT_MS` | `2000` | Inside that window, a variant B board's connect attempt gives up after this long instead of 10 s (`0` = off). A board mid-reset accepts TCP but stays silent |
+| `ZK_POLL_MISS_LIMIT` | `3` | Polls in a row with no reply before a connected board is treated as down and reconnected (`0` = never) |
+| `ZK_RECYCLE_BOARDS` | empty | Planned session recycle. Leave it empty: it does not stop the hourly reset of variant B boards (see `adapters/zkteco/sessionRecycle.js`) |
 
 ### Event history
 
@@ -139,7 +146,8 @@ The API calls the driver over the internal compose network. Card swipes flow
 | POST | `/clear` | `{ controllerSn, controllerIp }` | Delete every card and door rule (event log kept) |
 | GET | `/history` | `?controllerIp\|controllerSn[&since=YYYY-MM-DD][&summary=1]` | Read the stored event log (read-only) |
 | POST | `/history/sync` | `{ controllerIp\|controllerSn, mode: 'new'\|'backfill' }` | Import stored events now |
-| GET | `/devices` | | Running controllers and their connection state |
+| GET | `/params` | `?controllerIp\|controllerSn[&names=A,B][&doors=1]` | Read the board's device parameters (firmware `FirmVer`, counts, network...; read-only). Default: every name ZKBio reads when adding a board; `doors=1` adds each door's parameters |
+| GET | `/devices` | | Running controllers, their connection state and firmware version |
 | GET | `/health` | | Liveness and connected count |
 
 With `ADAPTER_READ_ONLY=true` the write endpoints return **423**. A request for a board the

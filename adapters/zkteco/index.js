@@ -433,13 +433,15 @@ function startController(cfg) {
       timer = null;
       attempting = true;
       attemptStartedAt = Date.now();
+      // Short handshake timeout right after a variant B board drops (reconnectPolicy.js).
+      const timeoutMs = RECONNECT.connectTimeout({ now: attemptStartedAt, droppedAt, variant: controller.variant });
       try {
-        await controller.connect();
+        await controller.connect(timeoutMs ? { timeoutMs } : undefined);
         backoff = 5000;
       } catch (err) {
         console.error(`[C3] ${cfg.name} connect failed: ${err.message}`);
         markOffline();
-        const next = RECONNECT.afterFailure({ now: Date.now(), droppedAt, backoff });
+        const next = RECONNECT.afterFailure({ now: Date.now(), droppedAt, backoff, attemptMs: Date.now() - attemptStartedAt });
         backoff = next.backoff;
         scheduleReconnect(next.delay, true);
       } finally {
@@ -492,7 +494,7 @@ function startController(cfg) {
       // disconnect; the reconnect after it is the steady poll-only session.
       if (!controller._aMaintDone && (controller._aMaintTries || 0) < 3) {
         controller._aMaintTries = (controller._aMaintTries || 0) + 1;
-        controller.syncTime().then(() => controller.pollCatchUp()).then(() => {
+        controller.syncTime().then(() => controller.readDeviceInfo()).then(() => controller.pollCatchUp()).then(() => {
           controller._aMaintDone = true;
           console.log(`[C3] ${name} start-up sync done - reconnecting for steady polling`);
         }).catch(err => console.error(`[C3] ${name} start-up sync failed: ${err.message}`))
@@ -505,12 +507,19 @@ function startController(cfg) {
     } else if (controller.variant === 'A') {
       // Legacy A start: clock handshake, then catch-up poll on the same session.
       const aInit = process.env.ZK_A_FULL_INIT !== 'false' ? controller.syncTime() : Promise.resolve();
-      aInit.then(() => controller.pollCatchUp()).catch(err =>
+      aInit.then(() => controller.readDeviceInfo()).then(() => controller.pollCatchUp()).catch(err =>
         console.error(`[C3] ${name} poll failed: ${err.message}`));
     } else {
       controller.syncTime().catch(() => {});
       controller.pollCatchUp().catch(err =>
         console.error(`[C3] ${name} poll failed: ${err.message}`));
+      // Firmware version, once per adapter run (B boards reset about hourly; ask ZKTeco whether
+      // newer firmware stops that). Not at once: opens held during the reset go out right after
+      // the reconnect and must not queue behind it.
+      if (!controller.firmware) {
+        const t = setTimeout(() => { if (controller.connected) controller.readDeviceInfo().catch(() => {}); }, 15000);
+        if (t.unref) t.unref();
+      }
     }
   });
   controller.on('disconnected', name => {
@@ -721,6 +730,9 @@ const adapterServer = createControlServer({
   findBoard: p => findController(p.controllerSn) || findController(p.controllerIp),
   isReadOnly: () => ADAPTER_READ_ONLY,
   label: 'ZKTeco',
+  // How long a door open is held while its board reconnects, from when AXSYS received the request.
+  // Keep it below the server's call timeout (ZK_UNLOCK_CALL_TIMEOUT_MS) and Unlockr's wait: docs/UNLOCKR.md.
+  openWaitMs: parseInt(process.env.ZK_OPEN_WAIT_MS || '20000', 10),
 });
 
 // ── Main ───────────────────────────────────────────────────────────────────

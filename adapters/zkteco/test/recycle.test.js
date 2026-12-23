@@ -89,6 +89,7 @@ beforeEach(() => {
     return true;
   };
   C3Controller.prototype.syncTime = async () => {};
+  C3Controller.prototype.readDeviceInfo = async () => null;   // the firmware read at connect
 });
 
 afterEach(() => {

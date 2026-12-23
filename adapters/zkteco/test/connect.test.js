@@ -62,3 +62,12 @@ test('a replaced socket is retired: its late close / data / error do not touch t
   assert.ok(!now.destroyed);
   now.destroy();
 });
+
+test('a short connect timeout is used for the attempt and named in its error', async () => {
+  neverConnects();
+  const c = board();
+  const p = c.connect({ timeoutMs: 2000 });
+  assert.equal(c.socket.timeout, 2000, 'attempt uses the short idle timeout');
+  c.socket.emit('timeout');
+  assert.match(await within(p, 100), /no reply within 2000 ms while connecting/);
+});

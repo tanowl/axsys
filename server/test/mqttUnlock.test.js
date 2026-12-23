@@ -31,7 +31,8 @@ test('opens an enabled door, audits as the unlockr user and replies ON', async (
   const s = setup();
   const r = await s.handle('axsys/door/9/open', Buffer.from('ON'));
   assert.deepStrictEqual(r, { ok: true });
-  assert.deepStrictEqual(s.unlocks, [{ doorNumber: 1, doorName: 'U1-21Door1', seconds: 5 }]);
+  assert.deepStrictEqual(s.unlocks, [{ doorNumber: 1, doorName: 'U1-21Door1', seconds: 5, receivedAt: 1_000_000 }],
+    'receivedAt = when the message arrived: the adapter holds the open for ZK_OPEN_WAIT_MS from then');
   assert.deepStrictEqual(s.sent, [['axsys/door/9/result', 'ON']]);
   assert.deepStrictEqual(s.audits, [{ user: 'unlockr', action: 'Remote unlock', detail: 'U1-21Door1 (id:9) · via MQTT' }]);
 });
@@ -81,6 +82,13 @@ test('board refusal or outage replies FAIL; refusal is audited', async () => {
   const down = setup({ forDoor: () => ({ unlock: async () => { throw new Error('ECONNREFUSED'); } }) });
   assert.strictEqual((await down.handle('axsys/door/9/open', 'ON')).ok, false);
   assert.match(down.sent[0][1], /unreachable \(ECONNREFUSED\)/);
+});
+
+test('board reconnecting: the adapter\'s 503 is answered FAIL: board reconnecting and audited', async () => {
+  const s = setup({ forDoor: () => ({ unlock: async () => ({ status: 503, body: { error: 'Controller X not connected: board reconnecting', reason: 'reconnecting' } }) }) });
+  assert.deepStrictEqual(await s.handle('axsys/door/9/open', 'ON'), { ok: false, reason: 'board reconnecting' });
+  assert.deepStrictEqual(s.sent, [['axsys/door/9/result', 'FAIL: board reconnecting']]);
+  assert.strictEqual(s.audits[0].action, 'Remote unlock failed');
 });
 
 test('a door with no controller is refused', async () => {

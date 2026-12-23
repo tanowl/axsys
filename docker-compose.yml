@@ -89,6 +89,9 @@ services:
       MQTT_UNLOCK_DOORS: ${MQTT_UNLOCK_DOORS:-}
       MQTT_UNLOCK_USER: ${MQTT_UNLOCK_USER:-unlockr}
       MQTT_UNLOCK_SECONDS: ${MQTT_UNLOCK_SECONDS:-5}
+      # How long the API waits for the adapter to answer a door open. Must exceed the adapter's
+      # ZK_OPEN_WAIT_MS and stay below the phone app's wait (docs/UNLOCKR.md).
+      ZK_UNLOCK_CALL_TIMEOUT_MS: ${ZK_UNLOCK_CALL_TIMEOUT_MS:-23000}
       ZK_ADAPTER_HOST: zkteco-adapter
       ZK_ADAPTER_PORT: "3002"
       MQTT_ADAPTER_HOST: mqtt-adapter
@@ -161,10 +164,17 @@ services:
       # for ZK_FAST_RETRY_WINDOW_MS, then back off 5 s -> 60 s (adapters/zkteco/reconnectPolicy.js)
       ZK_FAST_RETRY_MS: ${ZK_FAST_RETRY_MS:-1000}
       ZK_FAST_RETRY_WINDOW_MS: ${ZK_FAST_RETRY_WINDOW_MS:-30000}
+      # Inside that window a variant B board's connect attempt gives up after this (0 = normal 10 s)
+      ZK_FAST_CONNECT_TIMEOUT_MS: ${ZK_FAST_CONNECT_TIMEOUT_MS:-2000}
+      # A door open waits this long for its board to (re)connect, from when AXSYS received it;
+      # never sent later. Keep it < ZK_UNLOCK_CALL_TIMEOUT_MS (api) < the phone app's wait.
+      ZK_OPEN_WAIT_MS: ${ZK_OPEN_WAIT_MS:-20000}
+      # Polls in a row with no reply before a connected board is treated as down (0 = never)
+      ZK_POLL_MISS_LIMIT: ${ZK_POLL_MISS_LIMIT:-3}
       # A connect attempt (TCP + handshake) is abandoned after this and retried
       ZK_CONNECT_DEADLINE_MS: ${ZK_CONNECT_DEADLINE_MS:-60000}
       # Planned session recycle for variant B boards, make-before-break (adapters/zkteco/sessionRecycle.js).
-      # Off unless boards are listed: comma-separated names or IPs. Back out: empty it, restart the adapter.
+      # Leave empty: tested in production, it does not stop the B boards' own hourly reset.
       ZK_RECYCLE_BOARDS: ${ZK_RECYCLE_BOARDS:-}
       ZK_RECYCLE_AFTER_MS: ${ZK_RECYCLE_AFTER_MS:-3000000}
       # true = never write to the boards (cards, doors, schedules); door open and monitoring still work

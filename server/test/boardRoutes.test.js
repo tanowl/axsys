@@ -80,7 +80,8 @@ async function call(method, p, body) {
 test('unlock a ZKTeco door: board target and port number', async () => {
   const r = await call('POST', '/doors/10/unlock', { seconds: 8 });
   assert.equal(r.status, 200);
-  assert.deepEqual(adapterCalls, [{ adapter: 'zk', path: '/unlock', method: 'POST', timeoutMs: undefined,
+  // 23 s: outlasts the adapter's hold while the board reconnects (ZK_OPEN_WAIT_MS, 20 s)
+  assert.deepEqual(adapterCalls, [{ adapter: 'zk', path: '/unlock', method: 'POST', timeoutMs: 23000,
     body: { controllerSn: 'Gate', controllerIp: '10.0.0.5', doorNumber: 2, seconds: 8 } }]);
 });
 

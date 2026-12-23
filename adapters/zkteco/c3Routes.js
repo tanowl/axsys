@@ -8,7 +8,8 @@
 // cards, door settings, schedules or board options, no clear. Door open, reads,
 // stored-log pulls and the clock sync on connect still work.
 
-const { C3Controller } = require('./c3');
+const { C3Controller, KNOWN_PARAMS, DOOR_PARAMS } = require('./c3');
+const { waitConnected } = require('./controlServer');
 
 const ok = done => [done ? 200 : 400, { ok: done }];
 
@@ -16,10 +17,51 @@ const ok = done => [done ? 200 : 400, { ok: done }];
 function c3Routes({ syncHistory }) {
   return {
     // ── Doors ──
-    'POST /unlock': { board: true, connected: true, run: async (c, p) => {
-      const done = await c.openDoor(Number(p.doorNumber) || 1, Number(p.seconds) || 5);
-      console.log(`[Control] Unlock ${c.name} door ${p.doorNumber} → ${done ? 'ok' : 'rejected'}`);
-      return ok(done);
+    // Held while the board is reconnecting, up to ZK_OPEN_WAIT_MS from p.receivedAt (controlServer.js);
+    // never sent after that. A session that drops between the wait and the send (nothing written
+    // yet) waits for the next one, within the same deadline. At the deadline an open that has not
+    // gone out (still waiting for the board, or queued behind another command) is dropped and
+    // answered 503 at once; one already written waits for its ACK as usual.
+    'POST /unlock': { board: true, hold: true, run: async (c, p, ctx = {}) => {
+      const door = Number(p.doorNumber) || 1;
+      const deadline = ctx.deadline ?? null;
+      let sent = false, abandoned = false;
+      const opts = {
+        deadline,
+        cancelled: () => abandoned || !!(ctx.cancelled && ctx.cancelled()),
+        onSend: () => { sent = true; },
+      };
+      const started = Date.now();
+      const expired = () => { const e = new Error(`${c.name}: board reconnecting - open dropped, its wait ran out`); e.code = 'EXPIRED'; return e; };
+      const send = async () => {
+        for (;;) {
+          try {
+            return await c.openDoor(door, Number(p.seconds) || 5, opts);
+          } catch (err) {
+            if (err.code !== 'ENOTCONN' || deadline == null || abandoned) throw err;
+            // A socket can be gone a moment before `connected` drops: never spin, look again shortly.
+            await new Promise(r => setTimeout(r, 200));
+            const left = deadline - Date.now();
+            if (left > 0 && (await waitConnected(c, left))) continue;     // the next session is up: send there
+            throw expired();
+          }
+        }
+      };
+      let timer = null;
+      const expiry = deadline == null ? null : new Promise((_, reject) => {
+        timer = setTimeout(() => { if (!sent) { abandoned = true; reject(expired()); } }, Math.max(0, deadline - Date.now()) + 20);
+      });
+      try {
+        const done = await (expiry ? Promise.race([send(), expiry]) : send());
+        const waited = Date.now() - started;
+        console.log(`[Control] Unlock ${c.name} door ${p.doorNumber} → ${done ? 'ok' : 'rejected'}${waited > 1000 ? ` (held ${(waited / 1000).toFixed(1)} s for the board)` : ''}`);
+        return ok(done);
+      } catch (err) {
+        if (err.code === 'EXPIRED') console.warn(`[Control] Unlock ${c.name} door ${p.doorNumber} dropped, not sent: board not back within the wait (held ${((Date.now() - started) / 1000).toFixed(1)} s)`);
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     } },
 
     // tz: board KeepOpenTimeZone id - 1 (default) = continuous 24/7 open,
@@ -102,6 +144,22 @@ function c3Routes({ syncHistory }) {
       const result = await c.clearData();
       console.log(`[Control] Clear ${c.name} → ${result.cleared} user(s) deleted`);
       return [200, result];
+    } },
+
+    // ── Device parameters (read-only) ──
+    // GET /params?controllerIp|controllerSn=…[&names=A,B,C][&doors=1]. Reads the board's device
+    // parameters (PullSDK GetDeviceParam), by default every name ZKBio reads when it adds a board;
+    // doors=1 adds the per-door parameters for each of the board's locks. Changes nothing.
+    'GET /params': { board: true, connected: true, run: async (c, q) => {
+      let names = q.names ? String(q.names).split(',').map(x => x.trim()).filter(Boolean) : KNOWN_PARAMS.slice();
+      if (q.doors === '1') {
+        const locks = Number((await c.readParams(['LockCount']))['LockCount']) || 4;
+        for (let d = 1; d <= Math.min(locks, 4); d++) names.push(...DOOR_PARAMS.map(n => `Door${d}${n}`));
+      }
+      const params = await c.readParams(names);
+      const missing = names.filter(n => !(n in params));
+      console.log(`[Control] Params ${c.name}: ${Object.keys(params).length} of ${names.length} read`);
+      return [200, { controller: c.name, variant: c.variant, firmware: params.FirmVer || c.firmware || null, params, missing }];
     } },
 
     // ── Stored event log ──

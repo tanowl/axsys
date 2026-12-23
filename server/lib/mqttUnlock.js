@@ -18,6 +18,11 @@
 //     door each time AXSYS reconnects. The session is clean, so requests sent
 //     while AXSYS was down are dropped rather than replayed later.
 //   - A repeat request for the same door within MQTT_UNLOCK_DEBOUNCE_MS is ignored.
+//   - Board reconnecting (C3 variant B boards reset about hourly, ~16 s each): the adapter holds
+//     the open until the board is back, up to ZK_OPEN_WAIT_MS (20 s) from when the message got
+//     here, and never sends it later. Then the reply is FAIL: board reconnecting. The server's
+//     call to the adapter waits a little longer (ZK_UNLOCK_CALL_TIMEOUT_MS, 23 s), and Unlockr
+//     must wait longer still (~25 s). See docs/UNLOCKR.md.
 //
 // Health ping (Unlockr's "Test: MQTT Ping"): any message on <prefix>/ping is
 // answered on <prefix>/ping/result with ON when the zkteco adapter answers and
@@ -123,7 +128,7 @@ function makeHandler(deps, cfg) {
       return { ok: false, reason };
     };
 
-    const t = now();
+    const t = now();   // when the request got here: the adapter's hold is counted from this
     if (t - (lastOpen.get(doorId) ?? -Infinity) < debounceMs) return { ignored: 'repeat' };
 
     if (!cfg.doors.has(doorId)) return refuse('door not enabled for remote open');
@@ -139,13 +144,15 @@ function makeHandler(deps, cfg) {
     lastOpen.set(doorId, t);
     let result;
     try {
-      result = await board.unlock({ doorNumber: door.door_number, doorName: door.name, seconds: cfg.seconds });
+      result = await board.unlock({ doorNumber: door.door_number, doorName: door.name, seconds: cfg.seconds, receivedAt: t });
     } catch (err) {
       return refuse(`controller unreachable (${err.message})`);
     }
     const req = { user: { id: user.id, username: user.username, role: user.role }, ip: null };
     if (result.status !== 200) {
       await deps.audit(req, 'Remote unlock failed', `${door.name} (id:${doorId}) · via MQTT · status ${result.status}`);
+      // 503: the board was not connected in time (reconnecting); nothing was sent to it.
+      if (result.status === 503) return refuse('board reconnecting');
       return refuse(`controller refused (status ${result.status})`);
     }
     await deps.audit(req, 'Remote unlock', `${door.name} (id:${doorId}) · via MQTT`);

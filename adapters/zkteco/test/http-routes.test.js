@@ -5,6 +5,7 @@ process.env.ZK_ADAPTER_TEST = '1';
 process.env.ADAPTER_READ_ONLY = 'false';
 process.env.CONTROLLERS = '';
 process.env.AXSYS_API_URL = 'http://127.0.0.1:9/api';   // never reached by these tests
+process.env.ZK_OPEN_WAIT_MS = '1500';                    // the door-open hold (default 20 s), short for the tests
 
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
@@ -18,12 +19,13 @@ before(async () => {
 after(() => { try { mod.adapterServer.close(); } catch (_) {} });
 
 // A fake board that records every call.
-let calls, board;
+let calls, board, lastOpenOpts;
 function fakeBoard(overrides = {}) {
   const rec = (name, ret) => async (...args) => { calls.push([name, ...args]); return typeof ret === 'function' ? ret(...args) : ret; };
   return {
     name: 'Gate', ip: '10.0.0.5', port: 4370, serial: 'DGD1', connected: true, lastSeen: null,
-    openDoor: rec('openDoor', true),
+    // the third argument (the hold's { deadline, cancelled }) is checked in open-hold.test.js
+    openDoor: async (door, secs, opts) => { calls.push(['openDoor', door, secs]); lastOpenOpts = opts; return true; },
     setKeepOpen: rec('setKeepOpen', true),
     getKeepOpen: rec('getKeepOpen', 3),
     setDoorOptions: rec('setDoorOptions', true),
@@ -56,6 +58,7 @@ test('POST /unlock opens the door for the given seconds', async () => {
   const r = await req('POST', '/unlock', { ...T, doorNumber: 2, seconds: 7 });
   assert.deepEqual(r, { status: 200, body: { ok: true } });
   assert.deepEqual(calls, [['openDoor', 2, 7]]);
+  assert.ok(lastOpenOpts.deadline > Date.now(), 'sent with a deadline');
 });
 
 test('a board is found by IP when the name does not match', async () => {
@@ -150,13 +153,26 @@ test('invalid JSON is a 400', async () => {
 });
 
 test('/devices, /health and unknown paths', async () => {
-  assert.deepEqual((await req('GET', '/devices')).body, [{ name: 'Gate', ip: '10.0.0.5', port: 4370, connected: true, lastSeen: null }]);
+  assert.deepEqual((await req('GET', '/devices')).body, [{ name: 'Gate', ip: '10.0.0.5', port: 4370, connected: true, firmware: null, lastSeen: null }]);
   assert.deepEqual((await req('GET', '/health')).body, { status: 'ok', controllers: 1, connected: 1 });
   assert.equal((await req('GET', '/nothing')).status, 404);
 });
 
 test('a board that stays offline → 503 after the wait', { timeout: 20000 }, async () => {
   board.connected = false;
-  assert.equal((await req('POST', '/unlock', { ...T, doorNumber: 1 })).status, 503);
+  const t0 = Date.now();
+  const r = await req('POST', '/unlock', { ...T, doorNumber: 1 });
+  assert.equal(r.status, 503);
+  assert.equal(r.body.reason, 'reconnecting');
+  assert.ok(Date.now() - t0 >= 1400, 'held for ZK_OPEN_WAIT_MS');
   assert.equal(calls.length, 0);
+});
+
+test('GET /params reads the named device parameters', async () => {
+  board.variant = 'B';
+  board.readParams = async names => { calls.push(['readParams', names]); return { FirmVer: 'AC Ver 4.7.8.3033', LockCount: '4' }; };
+  const r = await req('GET', '/params?controllerSn=Gate&names=FirmVer,LockCount,Nope');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { controller: 'Gate', variant: 'B', firmware: 'AC Ver 4.7.8.3033', params: { FirmVer: 'AC Ver 4.7.8.3033', LockCount: '4' }, missing: ['Nope'] });
+  assert.deepEqual(calls, [['readParams', ['FirmVer', 'LockCount', 'Nope']]]);
 });

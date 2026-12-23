@@ -10,9 +10,19 @@
 //   { board: true,      // the request names a board (controllerSn / controllerIp) → 404 if unknown
 //     connected: true,  // ...and it must be connected (waits briefly) → 503 if not
 //     write: true,      // changes the board: refused while read-only
+//     hold: true,       // ...waiting up to openWaitMs from params.receivedAt instead (door opens, below)
 //     errorStatus: 502, // status for a thrown error (default: 400 for POST, 502 for GET)
-//     run: async (board, params) => [status, body] }
+//     run: async (board, params, ctx) => [status, body] }
 // params is the JSON body for POST and the query string for GET.
+//
+// Hold (door opens). A phone open that lands while a board is reconnecting (variant B boards reset
+// about hourly; the gap is ~16 s) is held until the board is back, but only for as long as the
+// phone app waits for its answer, so a door never moves after the app has shown an error. The
+// deadline is absolute: params.receivedAt (ms since epoch, when AXSYS got the request; default:
+// now) + openWaitMs. ctx = { deadline, cancelled() }, checked again just before the frame goes
+// out, so an open queued behind other commands is dropped too. If the board is not back in time:
+// 503 "board reconnecting". Keep openWaitMs < the AXSYS server's call timeout < the app's wait
+// (docs/UNLOCKR.md).
 
 const http = require('http');
 
@@ -28,7 +38,7 @@ async function waitConnected(board, timeoutMs = 10000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     if (board.connected) return true;
-    await new Promise(r => setTimeout(r, 400));
+    await new Promise(r => setTimeout(r, Math.max(1, Math.min(400, timeoutMs - (Date.now() - start)))));
   }
   return board.connected;
 }
@@ -44,7 +54,7 @@ function readBody(req) {
 
 // routes: the route table. boards: () => iterable of the running boards.
 // findBoard(params) → board | null. isReadOnly() → boolean. label: for messages ('ZKTeco').
-function createControlServer({ routes, boards, findBoard, isReadOnly = () => false, label = 'Board', connectWaitMs = 10000 }) {
+function createControlServer({ routes, boards, findBoard, isReadOnly = () => false, label = 'Board', connectWaitMs = 10000, openWaitMs = 20000, now = Date.now }) {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
 
@@ -53,6 +63,7 @@ function createControlServer({ routes, boards, findBoard, isReadOnly = () => fal
       return sendJson(res, 200, [...boards()].map(c => ({
         name: c.name, ip: c.ip, port: c.port,
         connected: c.connected,
+        firmware: c.firmware || null,
         lastSeen: c.lastSeen ? c.lastSeen.toISOString() : null,
       })));
     }
@@ -78,20 +89,33 @@ function createControlServer({ routes, boards, findBoard, isReadOnly = () => fal
       params = Object.fromEntries(url.searchParams);
     }
 
+    // The caller (the AXSYS server) gave up and closed the connection before we answered.
+    let gone = false;
+    res.on('close', () => { if (!res.writableEnded) gone = true; });
+    const ctx = { deadline: null, cancelled: () => gone };
+
     let board = null;
     if (route.board) {
       const named = params.controllerSn || params.controllerIp;
       board = findBoard(params);
       if (!board) return sendJson(res, 404, { error: `Controller ${named} not configured` });
-      if (route.connected && !(await waitConnected(board, connectWaitMs))) {
+      if (route.hold) {
+        const t = now();
+        const at = Number(params.receivedAt);
+        ctx.deadline = (Number.isFinite(at) && at > 0 ? Math.min(at, t) : t) + openWaitMs;
+        if (!(await waitConnected(board, ctx.deadline - t)) || gone) {
+          return sendJson(res, 503, { error: `Controller ${named} not connected: board reconnecting`, reason: 'reconnecting' });
+        }
+      } else if (route.connected && !(await waitConnected(board, connectWaitMs))) {
         return sendJson(res, 503, { error: `Controller ${named} not connected` });
       }
     }
 
     try {
-      const [status, body] = await route.run(board, params);
+      const [status, body] = await route.run(board, params, ctx);
       return sendJson(res, status, body);
     } catch (err) {
+      if (err.code === 'EXPIRED') return sendJson(res, 503, { error: err.message, reason: 'reconnecting' });
       const status = route.errorStatus || (req.method === 'POST' ? 400 : 502);
       return sendJson(res, status, { error: err.message });
     }

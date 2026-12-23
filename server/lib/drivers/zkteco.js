@@ -10,6 +10,10 @@
 // and re-checks every card: minutes on a busy board.
 const READ_TIMEOUT_MS = 60 * 1000;
 const WIPE_TIMEOUT_MS = 10 * 60 * 1000;
+// A door open can be held at the adapter while its board reconnects (ZK_OPEN_WAIT_MS, default 20 s),
+// so the call must outlast that hold or the server gives up first. Keep
+//   ZK_OPEN_WAIT_MS (adapter) < this < the phone app's reply wait   (docs/UNLOCKR.md)
+const UNLOCK_TIMEOUT_MS = Number(process.env.ZK_UNLOCK_CALL_TIMEOUT_MS) || 23 * 1000;
 
 const defaultCall = (path, body, method, timeoutMs) => require('../../adapterClient').zkCall(path, body, method, timeoutMs);
 
@@ -26,7 +30,9 @@ function zktecoDriver(device, call = defaultCall) {
     device,
 
     // ── Doors ──
-    unlock:          ({ doorNumber, seconds = 5 }) => post('/unlock', { doorNumber, seconds }),
+    // receivedAt (ms since epoch): when AXSYS got the request; the adapter's hold runs from then.
+    unlock:          ({ doorNumber, seconds = 5, receivedAt, timeoutMs = UNLOCK_TIMEOUT_MS }) =>
+      post('/unlock', { doorNumber, seconds, ...(receivedAt != null ? { receivedAt } : {}) }, timeoutMs),
     // open=false → secure; open=true with tz 1 → held open 24/7, tz N → held open in time zone N.
     setDoorMode:     ({ doorNumber, open, tz })    => post('/door-mode', { doorNumber, open: !!open, tz }),
     getDoorMode:     ({ doorNumber })              => get('/door-mode', { doorNumber }),
@@ -49,4 +55,4 @@ function zktecoDriver(device, call = defaultCall) {
   };
 }
 
-module.exports = { zktecoDriver, READ_TIMEOUT_MS, WIPE_TIMEOUT_MS };
+module.exports = { zktecoDriver, READ_TIMEOUT_MS, WIPE_TIMEOUT_MS, UNLOCK_TIMEOUT_MS };
