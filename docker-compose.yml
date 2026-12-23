@@ -157,6 +157,10 @@ services:
       # and "2" meant ~1 PM Sydney). Board timestamps are unaffected.
       TZ: ${SITE_TZ:-Australia/Sydney}
       # ZK_TRACE: "Pool"
+      # After a board drops its session (B boards: about hourly), retry every ZK_FAST_RETRY_MS
+      # for ZK_FAST_RETRY_WINDOW_MS, then back off 5 s -> 60 s (adapters/zkteco/reconnectPolicy.js)
+      ZK_FAST_RETRY_MS: ${ZK_FAST_RETRY_MS:-1000}
+      ZK_FAST_RETRY_WINDOW_MS: ${ZK_FAST_RETRY_WINDOW_MS:-30000}
       # true = never write to the boards (cards, doors, schedules); door open and monitoring still work
       ADAPTER_READ_ONLY: ${ADAPTER_READ_ONLY:-false}
     depends_on:

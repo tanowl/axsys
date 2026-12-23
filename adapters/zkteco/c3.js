@@ -438,15 +438,21 @@ class C3Controller extends EventEmitter {
       // additionally logs every frame in both directions with the session age in ms.
       const born = Date.now();
       const trace = process.env.ZK_TRACE && (process.env.ZK_TRACE === 'all' || this.name.includes(process.env.ZK_TRACE) || this.ip.includes(process.env.ZK_TRACE));
-      const rawWrite = this.socket.write.bind(this.socket);
       const sock = this.socket;
-      sock.write = (d, ...rest) => {
-        try {
-          const b = Buffer.isBuffer(d) ? d : Buffer.from(d);
-          this._lastSent = { cmd: b.length > 2 ? b[2] : null, at: Date.now() - born };
-          if (trace) console.log(`[Trace] ${this.name} +${Date.now() - born}ms > ${b.toString('hex').slice(0, 120)}`);
-        } catch (_) {}
-        return rawWrite(d, ...rest);
+      // Record each frame sent so a FIN can name the last command. Installed in the connect
+      // callback below: Node resets socket.write when connect() starts, so a wrapper set here
+      // was silently dropped and the FIN line always said "0x0 at +?ms".
+      this._lastSent = null;
+      const recordWrites = () => {
+        const rawWrite = sock.write.bind(sock);
+        sock.write = (d, ...rest) => {
+          try {
+            const b = Buffer.isBuffer(d) ? d : Buffer.from(d);
+            this._lastSent = { cmd: b.length > 2 ? b[2] : null, at: Date.now() - born };
+            if (trace) console.log(`[Trace] ${this.name} +${Date.now() - born}ms > ${b.toString('hex').slice(0, 120)}`);
+          } catch (_) {}
+          return rawWrite(d, ...rest);
+        };
       };
       if (trace) sock.on('data', c => console.log(`[Trace] ${this.name} +${Date.now() - born}ms < ${c.toString('hex').slice(0, 120)}`));
       sock.on('end', () => console.log(`[C3] ${this.name}: board closed the connection (FIN) ${Date.now() - born}ms after connect; last command sent 0x${(this._lastSent && this._lastSent.cmd != null ? this._lastSent.cmd : 0).toString(16)} at +${this._lastSent ? this._lastSent.at : '?'}ms`));
@@ -496,6 +502,7 @@ class C3Controller extends EventEmitter {
       });
 
       this.socket.connect(this.port, this.ip, async () => {
+        recordWrites();
         try {
           await this._runExclusive(() => this._handshake());
           finish(true);

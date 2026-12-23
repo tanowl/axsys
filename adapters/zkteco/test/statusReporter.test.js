@@ -50,7 +50,7 @@ test('a short drop after a stable connection is not reported', () => {
   const { r, posted, advance } = rig();
   r.markOnline(); advance(120000);
   r.markOffline(); advance(5000); r.markOnline(); advance(120000);
-  assert.deepEqual(posted, ['60s System Online', '185s System Online']);
+  assert.deepEqual(posted, ['60s System Online']);   // no second Online: AXSYS never saw it go offline
 });
 
 test('variant-A churn (drops after a few seconds) never floods the log', () => {
@@ -70,4 +70,19 @@ test('stop() cancels anything pending', () => {
   const { r, posted, advance } = rig();
   r.markOffline(); r.stop(); advance(120000);
   assert.deepEqual(posted, []);
+});
+
+test('hourly session end with a quick reconnect posts nothing (variant B)', () => {
+  const { r, posted, advance } = rig();
+  r.markOnline(); advance(3600000);
+  for (let h = 0; h < 3; h++) { r.markOffline(); advance(4000); r.markOnline(); advance(3600000); }
+  assert.deepEqual(posted, ['60s System Online']);
+});
+
+test('back online after a reported outage posts Online again', () => {
+  const { r, posted, advance } = rig();
+  r.markOnline(); advance(120000);
+  r.markOffline(); advance(90000);
+  r.markOnline(); advance(90000);
+  assert.deepEqual(posted, ['60s System Online', '180s System Offline', '270s System Online']);
 });

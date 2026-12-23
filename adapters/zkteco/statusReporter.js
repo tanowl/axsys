@@ -9,17 +9,20 @@
 //
 //   online   → posted once the board has stayed up for churnMs
 //   offline  → posted once it has stayed down for churnMs; a blip shorter than churnMs
-//              after a stable online period is dropped entirely
+//              after a stable online period is dropped entirely: no Offline, and no second
+//              Online either (AXSYS never heard it go offline). The hourly session end on
+//              variant B boards used to post a fresh System Online every hour.
 function statusReporter({ post, churnMs = 60000, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout }) {
   let online = null;          // null = not known yet (adapter just started)
   let stableSince = now();    // when the current state began
   let pending = null;         // event type awaiting the stable window
+  let reported = null;        // last event type actually posted
   let timer = null;
 
   const clear = () => { if (timer) { clearTimer(timer); timer = null; } };
   const settle = () => {
     timer = null;
-    if (pending) { const type = pending; pending = null; post(type); }
+    if (pending) { const type = pending; pending = null; reported = type; post(type); }
   };
   const schedule = type => { clear(); pending = type; timer = setTimer(settle, churnMs); };
 
@@ -28,6 +31,7 @@ function statusReporter({ post, churnMs = 60000, now = () => Date.now(), setTime
       if (online === true) return;
       online = true;
       stableSince = now();
+      if (reported === 'System Online') { clear(); pending = null; return; }   // back before Offline was posted
       schedule('System Online');
     },
     markOffline() {

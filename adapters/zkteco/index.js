@@ -6,6 +6,8 @@ const { C3Controller } = require('./c3');
 const { createControlServer, waitConnected } = require('./controlServer');
 const { c3Routes } = require('./c3Routes');
 const { statusReporter } = require('./statusReporter');
+const { reconnectPolicy } = require('./reconnectPolicy');
+const RECONNECT = reconnectPolicy();
 
 const API_URL          = process.env.AXSYS_API_URL   || 'http://127.0.0.1:3001/api';
 const ADAPTER_PORT     = parseInt(process.env.ADAPTER_PORT     || '3002');
@@ -407,25 +409,38 @@ function startController(cfg) {
   const markOffline = () => status.markOffline();
 
   let stopped = false;
-  const scheduleReconnect = (delay) => {
-    if (timer || stopped) return;
+  let attempting = false;  // a connect attempt is in flight: its own catch decides the next delay
+  let droppedAt = null;    // when the last good session ended (fast retries for a while after)
+  let wasUp = false;       // the current/last socket completed the handshake
+  // `replace`: cancel a pending retry and use this delay instead (the failed attempt's own
+  // error/close events must not pick the delay).
+  const scheduleReconnect = (delay, replace = false) => {
+    if (stopped) return;
+    if (timer) { if (!replace) return; clearTimeout(timer); timer = null; }
     timer = setTimeout(async () => {
       timer = null;
+      attempting = true;
       try {
         await controller.connect();
         backoff = 5000;
       } catch (err) {
         console.error(`[C3] ${cfg.name} connect failed: ${err.message}`);
         markOffline();
-        backoff = Math.min(Math.max(backoff * 2, 5000), 60000); // 5s → 10s → … → 60s
-        scheduleReconnect();
+        const next = RECONNECT.afterFailure({ now: Date.now(), droppedAt, backoff });
+        backoff = next.backoff;
+        scheduleReconnect(next.delay, true);
+      } finally {
+        attempting = false;
       }
     }, delay != null ? delay : backoff);
   };
 
   let historyScheduled = false;
   controller.on('connected', name => {
-    console.log(`[C3] ${name} connected (${cfg.ip}:${cfg.port}) serial=${cfg.serial || '?'}`);
+    const gap = droppedAt != null ? ` - reconnected after ${((Date.now() - droppedAt) / 1000).toFixed(1)} s` : '';
+    console.log(`[C3] ${name} connected (${cfg.ip}:${cfg.port}) serial=${cfg.serial || '?'}${gap}`);
+    droppedAt = null;
+    wasUp = true;
     if (HISTORY_SYNC && !historyScheduled) {
       historyScheduled = true;
       // let the first live polls settle, then backfill once and arm the nightly pull
@@ -481,13 +496,15 @@ function startController(cfg) {
     if (stopped) return;
     console.warn(`[C3] ${name} disconnected`);
     markOffline();
-    // Variant-A boards drop the session moments after connect, so reconnect at
-    // a moderate cadence (3s) to keep event capture responsive without flooding
-    // the network/board with near-continuous connections.
-    scheduleReconnect(3000);
+    if (attempting) return;            // a failed attempt: its catch schedules the retry
+    if (wasUp) { wasUp = false; if (droppedAt == null) droppedAt = Date.now(); }
+    // A session that was up just ended (B boards: about hourly). Retry quickly; variant A
+    // boards end their sessions by design and keep a moderate 3 s cadence (reconnectPolicy.js).
+    scheduleReconnect(RECONNECT.afterDrop({ variant: controller.variant }));
   });
   controller.on('error', ({ controller: name, error }) => {
     console.error(`[C3] ${name} error: ${error}`);
+    if (attempting) return;            // the attempt's catch schedules the retry
     scheduleReconnect();
   });
   controller.on('event', ev => {
@@ -682,7 +699,7 @@ if (!process.env.ZK_ADAPTER_TEST) {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-if (process.env.ZK_ADAPTER_TEST) module.exports = { importHistory, syncHistory, toApiEvent, adapterServer, planControllers, BOARDS_ENV_ONLY, controllers };
+if (process.env.ZK_ADAPTER_TEST) module.exports = { importHistory, syncHistory, toApiEvent, adapterServer, planControllers, BOARDS_ENV_ONLY, controllers, startController };
 
 if (!process.env.ZK_ADAPTER_TEST) main().catch(err => {   // tests import the module without starting the adapter
   console.error('[C3] Fatal:', err);
