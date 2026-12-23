@@ -161,6 +161,12 @@ services:
       # for ZK_FAST_RETRY_WINDOW_MS, then back off 5 s -> 60 s (adapters/zkteco/reconnectPolicy.js)
       ZK_FAST_RETRY_MS: ${ZK_FAST_RETRY_MS:-1000}
       ZK_FAST_RETRY_WINDOW_MS: ${ZK_FAST_RETRY_WINDOW_MS:-30000}
+      # A connect attempt (TCP + handshake) is abandoned after this and retried
+      ZK_CONNECT_DEADLINE_MS: ${ZK_CONNECT_DEADLINE_MS:-60000}
+      # Planned session recycle for variant B boards, make-before-break (adapters/zkteco/sessionRecycle.js).
+      # Off unless boards are listed: comma-separated names or IPs. Back out: empty it, restart the adapter.
+      ZK_RECYCLE_BOARDS: ${ZK_RECYCLE_BOARDS:-}
+      ZK_RECYCLE_AFTER_MS: ${ZK_RECYCLE_AFTER_MS:-3000000}
       # true = never write to the boards (cards, doors, schedules); door open and monitoring still work
       ADAPTER_READ_ONLY: ${ADAPTER_READ_ONLY:-false}
     depends_on:

@@ -6,6 +6,7 @@ const { C3Controller } = require('./c3');
 const { createControlServer, waitConnected } = require('./controlServer');
 const { c3Routes } = require('./c3Routes');
 const { statusReporter } = require('./statusReporter');
+const { recycleConfig, busyReason, recycleSession } = require('./sessionRecycle');
 const { reconnectPolicy } = require('./reconnectPolicy');
 const RECONNECT = reconnectPolicy();
 
@@ -392,6 +393,12 @@ function scheduleNightlyHistory(controller, index) {
 }
 
 // ── Controller lifecycle (connect + reconnect with backoff) ───────────────
+const RECYCLE = recycleConfig();
+// Belt and braces: every WATCHDOG_MS, a board that is down with no retry pending (or with a connect
+// attempt stuck past its deadline) gets one. The connect fix makes this unreachable in theory.
+const WATCHDOG_MS = parseInt(process.env.ZK_WATCHDOG_MS || '30000', 10);
+const ATTEMPT_STUCK_MS = parseInt(process.env.ZK_CONNECT_DEADLINE_MS || '60000', 10) + 15000;
+
 function startController(cfg) {
   const controller = new C3Controller({
     name: cfg.name, ip: cfg.ip, port: cfg.port, serial: cfg.serial, password: cfg.password,
@@ -412,6 +419,11 @@ function startController(cfg) {
   let attempting = false;  // a connect attempt is in flight: its own catch decides the next delay
   let droppedAt = null;    // when the last good session ended (fast retries for a while after)
   let wasUp = false;       // the current/last socket completed the handshake
+  let attemptStartedAt = 0;
+  // Session recycle (sessionRecycle.js): only for listed boards, only once they show variant B.
+  const recycleListed = RECYCLE.listed(cfg);
+  let recycleTimer = null, recycling = false, droppedDuringRecycle = false, warnedRecycleA = false;
+  let sessionStartedAt = null;
   // `replace`: cancel a pending retry and use this delay instead (the failed attempt's own
   // error/close events must not pick the delay).
   const scheduleReconnect = (delay, replace = false) => {
@@ -420,6 +432,7 @@ function startController(cfg) {
     timer = setTimeout(async () => {
       timer = null;
       attempting = true;
+      attemptStartedAt = Date.now();
       try {
         await controller.connect();
         backoff = 5000;
@@ -441,6 +454,14 @@ function startController(cfg) {
     console.log(`[C3] ${name} connected (${cfg.ip}:${cfg.port}) serial=${cfg.serial || '?'}${gap}`);
     droppedAt = null;
     wasUp = true;
+    sessionStartedAt = Date.now();
+    if (recycleListed) {
+      if (controller.variant === 'B') armRecycle(RECYCLE.afterMs);
+      else if (!warnedRecycleA) {
+        warnedRecycleA = true;
+        console.warn(`[C3] ${name} is listed in ZK_RECYCLE_BOARDS but is variant ${controller.variant}: sessions are not recycled on variant A boards`);
+      }
+    }
     if (HISTORY_SYNC && !historyScheduled) {
       historyScheduled = true;
       // let the first live polls settle, then backfill once and arm the nightly pull
@@ -494,6 +515,14 @@ function startController(cfg) {
   });
   controller.on('disconnected', name => {
     if (stopped) return;
+    if (recycling) {
+      // The old session ended while its replacement was logging in: the swap goes ahead, and if it
+      // fails the drop is handled when the recycle finishes. Nothing else to do here.
+      console.warn(`[C3] ${name} disconnected during a session recycle`);
+      droppedDuringRecycle = true;
+      return;
+    }
+    clearRecycle();
     console.warn(`[C3] ${name} disconnected`);
     markOffline();
     if (attempting) return;            // a failed attempt: its catch schedules the retry
@@ -504,7 +533,7 @@ function startController(cfg) {
   });
   controller.on('error', ({ controller: name, error }) => {
     console.error(`[C3] ${name} error: ${error}`);
-    if (attempting) return;            // the attempt's catch schedules the retry
+    if (attempting || recycling) return; // the attempt's catch / the recycle's end handles it
     scheduleReconnect();
   });
   controller.on('event', ev => {
@@ -513,8 +542,71 @@ function startController(cfg) {
   });
 
   // Used when the board is removed or re-addressed in AXSYS: no more reconnects, clean disconnect.
+  // ── Planned session recycle (variant B, make-before-break) ──
+  function clearRecycle() { if (recycleTimer) { clearTimeout(recycleTimer); recycleTimer = null; } }
+  function armRecycle(delay) {
+    clearRecycle();
+    if (stopped || !recycleListed) return;
+    recycleTimer = setTimeout(tryRecycle, delay);
+    if (recycleTimer.unref) recycleTimer.unref();
+  }
+  async function tryRecycle() {
+    recycleTimer = null;
+    if (stopped || recycling || !controller.connected || controller.variant !== 'B') return;
+    const busy = busyReason(controller, { historyBusy: historyBusy.has(cfg.name), quietMs: RECYCLE.quietMs });
+    if (busy) { armRecycle(RECYCLE.busyRetryMs); return; }  // wait for a quiet moment
+    const ageMin = ((Date.now() - (sessionStartedAt || Date.now())) / 60000).toFixed(1);
+    recycling = true;
+    droppedDuringRecycle = false;
+    try {
+      const r = await recycleSession(controller, {
+        create: c => new C3Controller(c),
+        proceed: () => !stopped,
+      });
+      sessionStartedAt = Date.now();
+      controller._connectedAt = sessionStartedAt;
+      console.log(`[C3] ${cfg.name} recycled session (age ${ageMin} min, overlap ${(r.overlapMs / 1000).toFixed(1)} s)`);
+      armRecycle(RECYCLE.afterMs);
+    } catch (err) {
+      console.warn(`[C3] ${cfg.name} session recycle failed, keeping the current session: ${err.message}`);
+      armRecycle(RECYCLE.retryMs);
+    } finally {
+      recycling = false;
+    }
+    if (!stopped && !controller.connected) {
+      // The old session ended during a recycle that then failed: the normal drop path.
+      console.warn(`[C3] ${cfg.name} disconnected`);
+      clearRecycle();
+      markOffline();
+      if (wasUp) { wasUp = false; if (droppedAt == null) droppedAt = Date.now(); }
+      scheduleReconnect(RECONNECT.afterDrop({ variant: controller.variant }));
+    }
+  }
+
+  let watchdog = null;
+  const watch = () => {
+    watchdog = setTimeout(() => {
+      if (stopped) return;
+      if (!recycling && !controller.connected && !timer) {
+        if (attempting && Date.now() - attemptStartedAt > ATTEMPT_STUCK_MS) {
+          console.error(`[C3] ${cfg.name} watchdog: connect attempt stuck for ${Math.round((Date.now() - attemptStartedAt) / 1000)} s - retrying`);
+          attempting = false;
+        }
+        if (!attempting) {
+          console.warn(`[C3] ${cfg.name} watchdog: down with no retry pending - retrying now`);
+          scheduleReconnect(0);
+        }
+      }
+      watch();
+    }, WATCHDOG_MS);
+    if (watchdog.unref) watchdog.unref();
+  };
+  watch();
+
   controller.stopAdapter = () => {
     stopped = true;
+    clearRecycle();
+    if (watchdog) { clearTimeout(watchdog); watchdog = null; }
     if (timer) { clearTimeout(timer); timer = null; }
     status.stop();
     try { controller.disconnect(); } catch (_) {}

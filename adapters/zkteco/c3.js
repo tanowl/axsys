@@ -30,6 +30,9 @@ const { EventEmitter } = require('events');
 const ZK_PORT              = 4370;
 const ZK_TIMEOUT_MS        = 10000;
 const HANDSHAKE_TIMEOUT_MS = 15000;
+// A whole connect attempt (TCP connect + handshake) never takes longer than this; then it fails
+// and the adapter retries. Variant A's handshake can take up to 3 x 15 s.
+const CONNECT_DEADLINE_MS  = parseInt(process.env.ZK_CONNECT_DEADLINE_MS || '60000', 10);
 const A_FULL_INIT = process.env.ZK_A_FULL_INIT !== 'false';
 
 // Binary framing markers
@@ -431,86 +434,142 @@ class C3Controller extends EventEmitter {
     // known to make reconnects read stale schema bytes as the challenge).
     this.buffer = Buffer.alloc(0);
     this._failReaders(new Error(`${this.name}: reconnecting`));
+    const prev = this.socket;
+    if (prev && !prev.destroyed) { this.socket = null; try { prev.destroy(); } catch (_) {} } // retired: its handlers ignore it
     return new Promise((resolve, reject) => {
-      this.socket = new net.Socket();
-      this.socket.setTimeout(ZK_TIMEOUT_MS);
-      // Diagnostics: who ends a session and what was last sent. ZK_TRACE=<name or ip fragment> (or `all`)
-      // additionally logs every frame in both directions with the session age in ms.
+      const sock = new net.Socket();
+      this.socket = sock;
+      sock.setTimeout(ZK_TIMEOUT_MS);
       const born = Date.now();
-      const trace = process.env.ZK_TRACE && (process.env.ZK_TRACE === 'all' || this.name.includes(process.env.ZK_TRACE) || this.ip.includes(process.env.ZK_TRACE));
-      const sock = this.socket;
-      // Record each frame sent so a FIN can name the last command. Installed in the connect
-      // callback below: Node resets socket.write when connect() starts, so a wrapper set here
-      // was silently dropped and the FIN line always said "0x0 at +?ms".
+      this._born = born;
       this._lastSent = null;
-      const recordWrites = () => {
-        const rawWrite = sock.write.bind(sock);
-        sock.write = (d, ...rest) => {
-          try {
-            const b = Buffer.isBuffer(d) ? d : Buffer.from(d);
-            this._lastSent = { cmd: b.length > 2 ? b[2] : null, at: Date.now() - born };
-            if (trace) console.log(`[Trace] ${this.name} +${Date.now() - born}ms > ${b.toString('hex').slice(0, 120)}`);
-          } catch (_) {}
-          return rawWrite(d, ...rest);
-        };
-      };
-      if (trace) sock.on('data', c => console.log(`[Trace] ${this.name} +${Date.now() - born}ms < ${c.toString('hex').slice(0, 120)}`));
-      sock.on('end', () => console.log(`[C3] ${this.name}: board closed the connection (FIN) ${Date.now() - born}ms after connect; last command sent 0x${(this._lastSent && this._lastSent.cmd != null ? this._lastSent.cmd : 0).toString(16)} at +${this._lastSent ? this._lastSent.at : '?'}ms`));
-      sock.on('close', hadError => console.log(`[C3] ${this.name}: socket closed${hadError ? ' with error' : ''} after ${Date.now() - born}ms`));
 
+      // Every way this attempt can end settles the promise exactly once: handshake done, socket
+      // error, socket closed or idle timeout before the handshake finished, or the overall deadline.
+      // (A connect timeout used to destroy the socket without settling, so the adapter's
+      // "attempt in flight" flag stayed set and the board was never retried.)
       let settled = false;
+      let deadline = null;
       const fail = err => {
         if (settled) return;
         settled = true;
-        this.connected = false;
-        this._failReaders(err);
-        try { this.socket.destroy(); } catch (_) {}
+        clearTimeout(deadline);
+        if (sock === this.socket) { this.connected = false; this._failReaders(err); }
+        try { sock.destroy(); } catch (_) {}
         reject(err);
       };
-      const finish = ok => {
+      const finish = () => {
         if (settled) return;
         settled = true;
-        if (ok) {
-          this.connected = true;
-          this.emit('connected', this.name);
-          resolve(true);
-        } else {
-          try { this.socket.destroy(); } catch (_) {}
-          reject(new Error(`Connect rejected by ${this.name}`));
-        }
+        clearTimeout(deadline);
+        this.connected = true;
+        this.emit('connected', this.name);
+        resolve(true);
       };
+      deadline = setTimeout(() => fail(new Error(`${this.name}: connect attempt unfinished after ${CONNECT_DEADLINE_MS} ms`)), CONNECT_DEADLINE_MS);
+      if (deadline.unref) deadline.unref();
 
-      this.socket.on('data', chunk => this._onData(chunk));
-
-      this.socket.on('timeout', () => {
-        this.connected = false;
-        this.emit('disconnected', this.name);
-        try { this.socket.destroy(); } catch (_) {}
-      });
-
-      this.socket.on('close', () => {
-        this.connected = false;
-        this._failReaders(new Error(`${this.name}: connection closed`));
-        this.emit('disconnected', this.name);
-      });
-
-      this.socket.on('error', err => {
-        this.connected = false;
-        this.emit('error', { controller: this.name, error: err.message });
-        this._failReaders(err);
-        if (!settled) fail(err);
-      });
-
-      this.socket.connect(this.port, this.ip, async () => {
-        recordWrites();
+      this._wireSocket(sock, born, { pending: () => !settled, fail });
+      sock.connect(this.port, this.ip, async () => {
+        this._recordWrites(sock, born);
         try {
           await this._runExclusive(() => this._handshake());
-          finish(true);
+          finish();
         } catch (err) {
           fail(err);
         }
       });
     });
+  }
+
+  // Socket event handlers. They act only while `sock` is this controller's live socket: a socket
+  // that was replaced (reconnect) or handed over (session recycle) is retired, and its late
+  // data / close / error events must not touch the session that replaced it.
+  // `attempt` (connect() only): { pending(), fail(err) } for the attempt still in progress.
+  _wireSocket(sock, born, attempt = null) {
+    const live = () => sock === this.socket;
+    const trace = process.env.ZK_TRACE && (process.env.ZK_TRACE === 'all' || this.name.includes(process.env.ZK_TRACE) || this.ip.includes(process.env.ZK_TRACE));
+    sock._owner = this;
+    if (trace) sock.on('data', c => console.log(`[Trace] ${this.name} +${Date.now() - born}ms < ${c.toString('hex').slice(0, 120)}`));
+    sock.on('data', chunk => { if (live()) this._onData(chunk); });
+    // Diagnostics: who ends a session and what was last sent.
+    sock.on('end', () => console.log(`[C3] ${this.name}: board closed the connection (FIN) ${Date.now() - born}ms after connect; last command sent 0x${(this._lastSent && this._lastSent.cmd != null ? this._lastSent.cmd : 0).toString(16)} at +${this._lastSent ? this._lastSent.at : '?'}ms${live() ? '' : ' (retired session)'}`));
+    sock.on('close', hadError => console.log(`[C3] ${this.name}: socket closed${hadError ? ' with error' : ''} after ${Date.now() - born}ms${live() ? '' : ' (retired session)'}`));
+    sock.on('timeout', () => {
+      if (live() && attempt && attempt.pending()) {
+        attempt.fail(new Error(`${this.name}: no reply within ${ZK_TIMEOUT_MS} ms while connecting`));
+        return;
+      }
+      try { sock.destroy(); } catch (_) {}   // the close handler reports it
+    });
+    sock.on('close', () => {
+      if (!live()) return;
+      if (attempt && attempt.pending()) attempt.fail(new Error(`${this.name}: connection closed while connecting`));
+      this.connected = false;
+      this._failReaders(new Error(`${this.name}: connection closed`));
+      this.emit('disconnected', this.name);
+    });
+    sock.on('error', err => {
+      if (!live()) return;
+      this.connected = false;
+      this.emit('error', { controller: this.name, error: err.message });
+      this._failReaders(err);
+      if (attempt && attempt.pending()) attempt.fail(err);
+    });
+  }
+
+  // Record each frame sent so a FIN can name the last command (and ZK_TRACE logs it). Installed
+  // once the TCP connect completes: Node resets socket.write when connect() starts, so a wrapper
+  // set earlier was silently dropped. Records into whichever controller owns the socket now.
+  _recordWrites(sock, born) {
+    const rawWrite = sock.write.bind(sock);
+    sock.write = (d, ...rest) => {
+      try {
+        const owner = sock._owner || this;
+        const b = Buffer.isBuffer(d) ? d : Buffer.from(d);
+        owner._lastSent = { cmd: b.length > 2 ? b[2] : null, at: Date.now() - born };
+        const t = process.env.ZK_TRACE;
+        if (t && (t === 'all' || owner.name.includes(t) || owner.ip.includes(t))) console.log(`[Trace] ${owner.name} +${Date.now() - born}ms > ${b.toString('hex').slice(0, 120)}`);
+      } catch (_) {}
+      return rawWrite(d, ...rest);
+    };
+  }
+
+  // Session recycle (make-before-break, sessionRecycle.js): take over `fresh`'s logged-in socket
+  // and session state. Call inside this controller's _runExclusive, so no command is in flight.
+  // The old socket is retired at once (its events are ignored from here on). Returns a function
+  // that says goodbye on the old session and closes it.
+  _adoptSession(fresh) {
+    const old = this.socket;
+    const bye = old && this.connected && old.writable
+      ? buildFrame(CMD.DISCONNECT, this._hasSession() ? Buffer.from(this._nextToken()) : Buffer.alloc(0))
+      : null;
+    const sock = fresh.socket;
+    fresh.socket = null;
+    fresh.connected = false;
+    for (const ev of ['data', 'end', 'close', 'timeout', 'error']) sock.removeAllListeners(ev);
+    this.socket = sock;
+    this.buffer = fresh.buffer;
+    this._readers = [];
+    this.variant = fresh.variant;
+    this._sessionId = fresh._sessionId;
+    this._msgSeq = fresh._msgSeq;
+    if (fresh._schema && fresh._schemaKey) { this._schema = fresh._schema; this._schemaKey = fresh._schemaKey; }
+    this._born = fresh._born || Date.now();
+    this._lastSent = null;
+    this.lastSeen = new Date();
+    this.connected = true;
+    this._wireSocket(sock, this._born, null);
+    return () => {
+      if (!old) return;
+      try {
+        if (bye) {
+          old.write(bye);
+          const t = setTimeout(() => { try { old.destroy(); } catch (_) {} }, 300);
+          if (t.unref) t.unref();
+        } else old.destroy();
+      } catch (_) { try { old.destroy(); } catch (__) {} }
+    };
   }
 
   // Complete the C3-400 handshake. Two firmware variants exist in the field:
@@ -651,10 +710,16 @@ class C3Controller extends EventEmitter {
   // reply frames and desynchronise the stream.
   _runExclusive(fn) {
     this._txQueue = this._txQueue.catch(() => {}); // one failure must not block the queue
+    this._inFlight = (this._inFlight || 0) + 1;
     const run = this._txQueue.then(fn);
+    const done = () => { this._inFlight--; };
+    run.then(done, done);
     this._txQueue = run.catch(() => {});
     return run;
   }
+
+  // True when no command is running or queued on this board's session.
+  isIdle() { return !this._inFlight; }
 
   // Send an ASCII text command and collect the ENTIRE text response, which
   // may span several binary frames (each frame payload is capped at 255 bytes
@@ -1213,10 +1278,13 @@ class C3Controller extends EventEmitter {
     if (!Number.isInteger(door) || door < 1 || door > 4) throw new Error(`${this.name}: door ${doorNumber} is not 1-4`);
     const secs = Math.min(254, Math.max(1, Math.round(Number(seconds) || 5))); // 255 = hold open, 0 = close
     const tail = Buffer.from([1, door, 1, secs, 0]);
-    const payload = this.variant === 'B'
+    this._lastOpenAt = Date.now();
+    // The token is taken when the frame is actually sent (inside the exclusive section): an open
+    // that waited behind another command, or behind a session recycle, must carry the token of
+    // the session it goes out on.
+    await this._sendBinary(CMD.CONTROL_OUTPUT, () => (this.variant === 'B'
       ? Buffer.concat([Buffer.from(this._nextToken()), tail])
-      : tail;
-    await this._sendBinary(CMD.CONTROL_OUTPUT, payload);
+      : tail));
     return true;
   }
 
@@ -1226,8 +1294,9 @@ class C3Controller extends EventEmitter {
   async _sendBinary(cmd, payload, timeoutMs = ZK_TIMEOUT_MS, quietMs = 150) {
     return this._runExclusive(async () => {
       if (!this.socket || !this.socket.writable) throw new Error(`${this.name}: not connected`);
+      const body = typeof payload === 'function' ? payload() : payload;
       const pending = this._collectResponse(timeoutMs, quietMs, false, false);
-      this.socket.write(buildFrame(cmd, payload));
+      this.socket.write(buildFrame(cmd, body));
       return pending;
     });
   }
