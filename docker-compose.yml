@@ -166,6 +166,12 @@ services:
       ZK_FAST_RETRY_WINDOW_MS: ${ZK_FAST_RETRY_WINDOW_MS:-30000}
       # Inside that window a variant B board's connect attempt gives up after this (0 = normal 10 s)
       ZK_FAST_CONNECT_TIMEOUT_MS: ${ZK_FAST_CONNECT_TIMEOUT_MS:-2000}
+      # Board clocks (adapters/zkteco/clockSchedule.js): set every board to SITE_TZ time daily at
+      # ZK_CLOCK_SET_AT, and on connect when one is more than ZK_CLOCK_MAX_DRIFT_S out. 0 = off.
+      # Not while ADAPTER_READ_ONLY. Manual: POST /clock[?controllerIp=...] on the adapter.
+      ZK_CLOCK_SET: ${ZK_CLOCK_SET:-1}
+      ZK_CLOCK_SET_AT: ${ZK_CLOCK_SET_AT:-03:30}
+      ZK_CLOCK_MAX_DRIFT_S: ${ZK_CLOCK_MAX_DRIFT_S:-30}
       # A door open waits this long for its board to (re)connect, from when AXSYS received it;
       # never sent later. Keep it < ZK_UNLOCK_CALL_TIMEOUT_MS (api) < the phone app's wait.
       ZK_OPEN_WAIT_MS: ${ZK_OPEN_WAIT_MS:-20000}

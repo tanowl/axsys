@@ -47,7 +47,7 @@ The adapter does the same, which frees an A board's single connection immediatel
 |---|---|
 | `0x01` | auth (A) |
 | `0x02` | disconnect |
-| `0x04` | params / `CMPT` clock sync / ASCII option text |
+| `0x04` | GetDeviceParam / `CMPT` session-start exchange / ASCII option text |
 | `0x05` | control output (open a door relay) |
 | `0x06` | schema request — reply lists tables and columns |
 | `0x07` | table **write** (binary) |
@@ -182,8 +182,16 @@ event `255`. **[live]**
 ## 10. Other commands
 
 - **Open a door:** `0x05` control output (door number, output type 1 = relay, state, delay seconds). **[live]**
-- **Clock sync:** `0x04` with `CMPT`; the board answers with its time. The ZKTeco epoch is
-  1999-07-05 00:00 UTC+10 (`931096800`). **[live]**
+- **CMPT:** `0x04` with `CMPT`, sent by ZKBio on every session start; the board answers `CMPT=` with no
+  value (it neither reads nor sets the clock). A boards close the session without it. **[live]**
+- **Set the clock:** `0x03` SetDeviceParam `DateTime=<packed local time>`, answered by an empty `0xC8`
+  (ZKBio adding a board, `addtest.pcapng`, variant A: `aa 01 03 12 00 DateTime=855265853 ad 34 55`).
+  Packed time as in the event records, in the site's local wall time. Variant B: token + the same
+  payload (the rule for every B command; not in a capture). **[captured A]**
+- **Read the clock:** the idle record (event `255`) in every `0x0B` poll reply carries the board's
+  current time. **[live]**
+- The ZKTeco epoch `931096800` (1999-07-05 00:00 UTC+10) is only used for ZKBio-style validity
+  seconds (whole days). **[live]**
 - **Door options:** ASCII `key=value` text in `0x03`/`0x04` frames (`Door1Drivertime`, `Door1VerifyType`,
   `Door1KeepOpenTimeZone`, anti-passback, interlock …). Observed from ZKBio; not re-verified on every board.
   **[decoded]**

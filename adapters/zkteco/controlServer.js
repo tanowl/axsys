@@ -13,7 +13,7 @@
 //     hold: true,       // ...waiting up to openWaitMs from params.receivedAt instead (door opens, below)
 //     errorStatus: 502, // status for a thrown error (default: 400 for POST, 502 for GET)
 //     run: async (board, params, ctx) => [status, body] }
-// params is the JSON body for POST and the query string for GET.
+// params is the JSON body for POST (plus any query string) and the query string for GET.
 //
 // Hold (door opens). A phone open that lands while a board is reconnecting (variant B boards reset
 // about hourly; the gap is ~16 s) is held until the board is back, but only for as long as the
@@ -85,6 +85,7 @@ function createControlServer({ routes, boards, findBoard, isReadOnly = () => fal
     if (req.method === 'POST') {
       try { params = JSON.parse((await readBody(req)) || '{}'); } catch { return sendJson(res, 400, { error: 'invalid JSON' }); }
       if (!params || typeof params !== 'object') return sendJson(res, 400, { error: 'invalid JSON' });
+      params = { ...Object.fromEntries(url.searchParams), ...params };   // POST /clock?controllerIp=… works too
     } else {
       params = Object.fromEntries(url.searchParams);
     }

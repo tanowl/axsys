@@ -5,17 +5,35 @@
 // is server/lib/drivers/zkteco.js.
 //
 // Read-only mode (ADAPTER_READ_ONLY, on by default) blocks every `write` entry: no
-// cards, door settings, schedules or board options, no clear. Door open, reads,
-// stored-log pulls and the clock sync on connect still work.
+// cards, door settings, schedules or board options, no clear, no clock set (here, daily or on
+// connect). Door open, reads, stored-log pulls and the CMPT exchange on connect still work.
 
 const { C3Controller, KNOWN_PARAMS, DOOR_PARAMS } = require('./c3');
 const { waitConnected } = require('./controlServer');
 
 const ok = done => [done ? 200 : 400, { ok: done }];
 
-// syncHistory(board, mode, attempts): the stored-log pull, from index.js.
-function c3Routes({ syncHistory }) {
+// syncHistory(board, mode, attempts): the stored-log pull, from index.js. boards(): every controller.
+function c3Routes({ syncHistory, boards = () => [] }) {
   return {
+    // ── Board clock ──
+    // Set one board's clock (controllerIp / controllerSn) or, with neither, every board one at a
+    // time. Answers { results: [{ board, ok, before, after, error? }] }, drift in seconds
+    // (board minus site time). A board that is not connected is reported, not waited for.
+    'POST /clock': { write: true, errorStatus: 502, run: async (c, p) => {
+      const named = p.controllerSn || p.controllerIp;
+      let list = [...boards()];
+      if (named) {
+        list = list.filter(b => b.name === named || b.ip === named || b.serial === named);
+        if (!list.length) return [404, { error: `Controller ${named} not configured` }];
+      }
+      const results = [];
+      for (const b of list) {
+        results.push(b.connected ? await b.setClock({ reason: 'manual' }) : { board: b.name, ok: false, before: null, after: null, error: 'not connected' });
+      }
+      return [results.every(r => r.ok) ? 200 : 207, { results }];
+    } },
+
     // ── Doors ──
     // Held while the board is reconnecting, up to ZK_OPEN_WAIT_MS from p.receivedAt (controlServer.js);
     // never sent after that. A session that drops between the wait and the send (nothing written

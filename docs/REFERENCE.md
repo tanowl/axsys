@@ -68,6 +68,9 @@ committed or copied between machines.
 | `ZK_UNLOCK_CALL_TIMEOUT_MS` | `23000` | (server) How long the API waits for the driver to answer a door open |
 | `ZK_FAST_RETRY_WINDOW_MS` | `30000` | After a session that was up drops, retry quickly for this long |
 | `ZK_FAST_RETRY_MS` | `1000` | Inside that window, connect attempts start at most this far apart |
+| `ZK_CLOCK_SET` | `1` | Set board clocks to the site's local time (`SITE_TZ`): daily, and on connect when one is out. `0` = off. Not while `ADAPTER_READ_ONLY` |
+| `ZK_CLOCK_SET_AT` | `03:30` | Daily clock set, site time. Boards one at a time; offline or busy boards retried every 5 min for an hour. Manual: `POST /clock` on the adapter (`?controllerIp=…` for one board) |
+| `ZK_CLOCK_MAX_DRIFT_S` | `30` | On connect, set a board's clock only if it is further out than this |
 | `ZK_FAST_CONNECT_TIMEOUT_MS` | `2000` | Inside that window, a variant B board's connect attempt gives up after this long instead of 10 s (`0` = off). A board mid-reset accepts TCP but stays silent |
 | `ZK_POLL_MISS_LIMIT` | `3` | Polls in a row with no reply before a connected board is treated as down and reconnected (`0` = never) |
 | `ZK_RECYCLE_BOARDS` | empty | Planned session recycle. Leave it empty: it does not stop the hourly reset of variant B boards (see `adapters/zkteco/sessionRecycle.js`) |

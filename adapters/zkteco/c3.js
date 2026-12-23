@@ -18,7 +18,8 @@
  *     pulls the records when the poll signals queued events)
  *   - Door control (CONTROL DEVICE — open relay)
  *   - Card / user push and delete (DATA UPDATE / DATA DELETE user)
- *   - Board clock sync (SET OPTIONS DateTime)
+ *   - Board clock: read from the live poll's idle record, set with SetDeviceParam
+ *     (CMD 0x03 `DateTime=<packed local time>`, captured from ZKBio); see setClock()
  *
  * Protocol reference: C3400_PROTOCOL.md (confirmed-working version).
  */
@@ -149,6 +150,42 @@ function zkTimeToLocalString(n) {
   const d = decodeZkTime(n);
   return `${d.year}-${pad2(d.month)}-${pad2(d.day)} ${pad2(d.hour)}:${pad2(d.minute)}:${pad2(d.second)}`;
 }
+
+// ── Site wall clock (for setting board clocks) ──
+// The boards keep plain local wall time with no zone or daylight saving of their own, so AXSYS
+// writes the site's local time (SITE_TZ, the same zone the containers run in), worked out with
+// Intl so the daylight-saving changes are right whatever TZ the process itself has.
+function siteTz() { return process.env.SITE_TZ || process.env.TZ || 'Australia/Sydney'; }
+const _wallFmt = new Map();
+function siteWallFields(date = new Date(), tz = siteTz()) {
+  let f = _wallFmt.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric',
+      day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+    _wallFmt.set(tz, f);
+  }
+  const p = Object.fromEntries(f.formatToParts(date).filter(x => x.type !== 'literal').map(x => [x.type, Number(x.value)]));
+  return { year: p.year, month: p.month, day: p.day, hour: p.hour % 24, minute: p.minute, second: p.second };
+}
+// The packed board time for this moment in the site's zone.
+function siteZkTime(date = new Date(), tz = siteTz()) { return encodeZkTime(siteWallFields(date, tz)); }
+// A packed time as plain seconds of wall clock (differences between two of them are real seconds).
+function zkWallSeconds(n) {
+  const d = decodeZkTime(n);
+  return Date.UTC(d.year, d.month - 1, d.day, d.hour, d.minute, d.second) / 1000;
+}
+// How far the board's clock is ahead (+) or behind (-) the site's, in seconds, for a board time
+// `zk` seen at `at` (ms since epoch).
+function clockDrift(zk, at, tz = siteTz()) { return zkWallSeconds(zk) - zkWallSeconds(siteZkTime(new Date(at), tz)); }
+// A board time we can believe: year 2020-2099 and a real calendar date.
+function plausibleZkTime(n) {
+  if (!Number.isFinite(n) || n <= 0) return false;
+  const d = decodeZkTime(n);
+  if (d.year < 2020 || d.year > 2099) return false;
+  const back = new Date(Date.UTC(d.year, d.month - 1, d.day));
+  return back.getUTCDate() === d.day && back.getUTCMonth() === d.month - 1;
+}
+const fmtDrift = s => (s == null ? '?' : `${s > 0 ? '+' : s < 0 ? '-' : '+'}${Math.abs(Math.round(s))} s`);
 
 
 
@@ -942,7 +979,11 @@ class C3Controller extends EventEmitter {
      const size = rtRecordSize(body.length, this._textPin());
      for (let off = 0; off + size <= body.length; off += size) {
       const f = decodeRtRecord(body.subarray(off, off + size));
-      if (f.rawEvent === 0xFF) continue;               // idle / door-status record, not an event
+      if (f.rawEvent === 0xFF) {                       // idle / door-status record, not an event
+        // ...but it carries the board's clock right now: the cheapest way to read it (no command).
+        if (plausibleZkTime(f.zk)) this._clockObs = { zk: f.zk, at: Date.now(), via: 'poll' };
+        continue;
+      }
       const dupKey = `${this.ip}:${f.zk}:${f.cardNo}:${f.rawEvent}:${f.door}`;
       if (!this._seenRecords) this._seenRecords = new Set();
       if (this._seenRecords.has(dupKey)) continue;
@@ -1714,13 +1755,13 @@ class C3Controller extends EventEmitter {
     return this._writeTable(Buffer.concat([Buffer.from([0x04, 31, ...ids]), ...vals]), `timezone ${timezoneId}`);
   }
 
-  // ── Clock sync ──────────────────────────────────────────────────────────
+  // ── Session-start CMPT exchange ─────────────────────────────────────────
   // ZKBio Access sends a raw CMD 0x04 frame with payload `CMPT` on every session
-  // establish (aa 01 04 04 00 43 4d 50 54 …55) and the board answers `CMPT=`;
-  // this is part of the session handshake, not the ASCII `SET OPTIONS DateTime`
-  // text command (that different frame is what earlier revisions sent). Board
-  // answers with the current time. Best-effort: a silent board must not take
-  // the session down.
+  // establish (aa 01 04 04 00 43 4d 50 54 …55) and the board answers `CMPT=` (no
+  // value: it does NOT carry or set the time, despite the method's name). It is
+  // part of the session start; A boards close the session without it. The clock
+  // itself is set by setClock(). Best-effort: a silent board must not take the
+  // session down.
   async syncTime() {
     try {
       await this._runExclusive(async () => {
@@ -1735,6 +1776,88 @@ class C3Controller extends EventEmitter {
         await pending;
       });
     } catch (_) {}
+  }
+
+  // ── Board clock ─────────────────────────────────────────────────────────
+  // Read: every live poll reply carries an idle record whose time is the board's clock right now
+  // (_parseRtRecords keeps the latest). If that is stale, GetDeviceParam `DateTime` is tried once
+  // per adapter run (not captured from ZKBio; a board that does not answer it is not asked again),
+  // then the next poll is waited for. Returns { zk, at, via, drift } (drift in seconds, board minus
+  // site, + = board ahead) or null.
+  async readClock({ after = 0, maxAgeMs = 15000, waitMs = 12000 } = {}) {
+    const fresh = () => {
+      const o = this._clockObs;
+      return o && o.at > after && Date.now() - o.at <= maxAgeMs ? { ...o, drift: clockDrift(o.zk, o.at) } : null;
+    };
+    let r = fresh();
+    if (r) return r;
+    if (this._dateTimeReadable !== false && this.connected) {
+      try {
+        const p = await this.readParams(['DateTime'], 1500);
+        const n = Number(p.DateTime);
+        if (p.DateTime && plausibleZkTime(n)) {
+          this._dateTimeReadable = true;
+          this._clockObs = { zk: n, at: Date.now(), via: 'read' };
+          return fresh();
+        }
+        if (this._dateTimeReadable == null) this._dateTimeReadable = false;
+      } catch (_) {}
+    }
+    const end = Date.now() + waitMs;
+    while (Date.now() < end && this.connected) {
+      await new Promise(res => setTimeout(res, 250));
+      if ((r = fresh())) return r;
+    }
+    return null;
+  }
+
+  // Set the board's clock to the site's local time (SITE_TZ). Frame captured from ZKBio adding a
+  // board (addtest.pcapng, variant A): CMD 0x03 SetDeviceParam `DateTime=855265853`, answered by an
+  // empty 0xC8 ACK. Variant B frames carry the rolling session token in front, as every B command
+  // does. Reads the clock before and after and logs both. Never throws and never retries itself
+  // (the daily window in clockSchedule.js does): returns
+  // { board, ok, before, after, error? } with before/after as drift in seconds (null = not read).
+  async setClock({ reason = 'manual' } = {}) {
+    const out = { board: this.name, ok: false, before: null, after: null };
+    try {
+      if (!this.connected) throw new Error('not connected');
+      const before = await this.readClock({ waitMs: 6000 });
+      out.before = before ? Math.round(before.drift) : null;
+      // Build the time just before a second boundary ticks over and send it at once, so the board's
+      // second starts within a few ms of the real one.
+      const ms = Date.now() % 1000;
+      if (ms > 50) await new Promise(res => setTimeout(res, 1000 - ms));
+      const zk = siteZkTime(new Date());
+      const sentAt = Date.now();
+      this._lastClockSetAt = sentAt;
+      const acked = await this._sendBinaryAck(0x03, Buffer.from(`DateTime=${zk}`, 'ascii'));
+      if (!acked) throw new Error('board did not accept the DateTime write');
+      const after = await this.readClock({ after: sentAt + 200 });
+      out.after = after ? Math.round(after.drift) : null;
+      out.ok = true;
+      out.set = zkTimeToLocalString(zk);
+      console.log(`[C3] ${this.name} clock (${reason}): before ${fmtDrift(out.before)}, after ${fmtDrift(out.after)} (set ${out.set} ${siteTz()})`);
+    } catch (err) {
+      out.error = err.message;
+      console.warn(`[C3] ${this.name} clock (${reason}) not set: ${err.message} (before ${fmtDrift(out.before)})`);
+    }
+    return out;
+  }
+
+  // On connect: set the clock only if it is more than maxDriftS out, and at most once per
+  // minGapMs per board (a board that does not keep the new time must not be written every
+  // reconnect). Uses the poll's idle record, so usually sends nothing at all. Never throws.
+  async checkClock({ maxDriftS = 30, minGapMs = 30 * 60000 } = {}) {
+    try {
+      const r = await this.readClock({ waitMs: 8000 });
+      if (!r) return null;
+      if (Math.abs(r.drift) <= maxDriftS) return { board: this.name, ok: true, before: Math.round(r.drift), skipped: 'within limit' };
+      if (this._lastClockSetAt && Date.now() - this._lastClockSetAt < minGapMs) {
+        console.warn(`[C3] ${this.name} clock ${fmtDrift(r.drift)} out, but it was set ${Math.round((Date.now() - this._lastClockSetAt) / 60000)} min ago - not setting again yet`);
+        return { board: this.name, ok: false, before: Math.round(r.drift), skipped: 'set recently' };
+      }
+      return await this.setClock({ reason: `on connect, ${fmtDrift(r.drift)} out` });
+    } catch (_) { return null; }
   }
 
   // ── Device parameters (read-only) ───────────────────────────────────────
@@ -1826,6 +1949,10 @@ function parseParams(text) {
 
 // AXSYS sends validity as ZKBio-style seconds; the board stores plain YYYYMMDD (confirmed by SDK
 // read-back). Values already in YYYYMMDD form (or 0) pass through.
+// The fixed SITE_UTC_OFFSET_HOURS (+10, no daylight saving) is deliberate: server/lib/zkTime.js
+// encodes these whole-day values with the same fixed offset (00:00:00 / 23:59:59), so decoding
+// with it always lands on the intended date. It is not a clock conversion; don't switch it to
+// SITE_TZ unless zkTime.js changes too.
 // The board's Pin is an integer column (schema `Pin=i3`), written as [len][LE bytes].
 function boardDate(v) {
   v = Number(v) || 0;
@@ -1945,4 +2072,4 @@ function buildIntVal(n) {
   return Buffer.concat([Buffer.from([bytes]), le]);
 }
 
-module.exports = { parseParams, KNOWN_PARAMS, DOOR_PARAMS, DEVICE_INFO_PARAMS, NOT_AN_OPEN, rtRecordSize, decodeRtRecord, A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };
+module.exports = { siteZkTime, siteWallFields, clockDrift, zkWallSeconds, plausibleZkTime, parseParams, KNOWN_PARAMS, DOOR_PARAMS, DEVICE_INFO_PARAMS, NOT_AN_OPEN, rtRecordSize, decodeRtRecord, A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };

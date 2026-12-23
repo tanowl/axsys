@@ -176,3 +176,18 @@ test('GET /params reads the named device parameters', async () => {
   assert.deepEqual(r.body, { controller: 'Gate', variant: 'B', firmware: 'AC Ver 4.7.8.3033', params: { FirmVer: 'AC Ver 4.7.8.3033', LockCount: '4' }, missing: ['Nope'] });
   assert.deepEqual(calls, [['readParams', ['FirmVer', 'LockCount', 'Nope']]]);
 });
+
+test('POST /clock sets one board by IP (query or body), or every board with none named', async () => {
+  const set = name => async () => { calls.push(['setClock', name]); return { board: name, ok: true, before: -510, after: 0 }; };
+  board.setClock = set('Gate');
+  const other = { name: 'Pool', ip: '10.0.0.6', connected: true, setClock: set('Pool') };
+  const down = { name: 'Shed', ip: '10.0.0.7', connected: false, setClock: set('Shed') };
+  mod.controllers.set('Pool', other); mod.controllers.set('Shed', down);
+  const one = await req('POST', '/clock?controllerIp=10.0.0.6');
+  assert.deepEqual(one, { status: 200, body: { results: [{ board: 'Pool', ok: true, before: -510, after: 0 }] } });
+  const all = await req('POST', '/clock', {});
+  assert.equal(all.status, 207);
+  assert.deepEqual(all.body.results.map(r => [r.board, r.ok]), [['Gate', true], ['Pool', true], ['Shed', false]]);
+  assert.deepEqual(calls, [['setClock', 'Pool'], ['setClock', 'Gate'], ['setClock', 'Pool']]);
+  assert.equal((await req('POST', '/clock', { controllerIp: '10.9.9.9' })).status, 404);
+});

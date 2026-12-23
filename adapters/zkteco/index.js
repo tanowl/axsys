@@ -8,6 +8,8 @@ const { c3Routes } = require('./c3Routes');
 const { statusReporter } = require('./statusReporter');
 const { recycleConfig, busyReason, recycleSession } = require('./sessionRecycle');
 const { reconnectPolicy } = require('./reconnectPolicy');
+const { clockConfig, scheduleDailyClockSet } = require('./clockSchedule');
+const CLOCK = clockConfig();
 const RECONNECT = reconnectPolicy();
 
 const API_URL          = process.env.AXSYS_API_URL   || 'http://127.0.0.1:3001/api';
@@ -477,6 +479,18 @@ function startController(cfg) {
     // to make variant A / re-challenge boards (e.g. .102, .110) tear the session
     // down. syncTime() sends the raw `CMPT` frame to match ZKBio.
     markOnline();
+    // Board clock: once the session has polled (the poll's idle record carries the board's time),
+    // set the clock if it is more than ZK_CLOCK_MAX_DRIFT_S out (clockSchedule.js). Usually sends
+    // nothing. Not in an A board's short start-up session, which disconnects by design.
+    if (CLOCK.enabled && !ADAPTER_READ_ONLY) {
+      const t = setTimeout(() => {
+        const startup = controller.variant === 'A' && A_ZKBIO_STYLE && !controller._aMaintDone;
+        if (controller.connected && !startup && sessionStartedAt && Date.now() - sessionStartedAt >= 7000) {
+          controller.checkClock({ maxDriftS: CLOCK.maxDriftS }).catch(() => {});
+        }
+      }, 8000);
+      if (t.unref) t.unref();
+    }
     // First poll after the adapter starts reads the FULL transaction log
     // (filter=All), not NewRecord. The board's NewRecord cursor is shared with
     // every other client (e.g. ZKBio Access): if another client already
@@ -725,7 +739,7 @@ setInterval(() => pollBoards(true), A_POLL_MS);
 const ADAPTER_READ_ONLY = process.env.ADAPTER_READ_ONLY !== 'false';
 
 const adapterServer = createControlServer({
-  routes: c3Routes({ syncHistory }),
+  routes: c3Routes({ syncHistory, boards: () => [...controllers.values()] }),
   boards: () => controllers.values(),
   findBoard: p => findController(p.controllerSn) || findController(p.controllerIp),
   isReadOnly: () => ADAPTER_READ_ONLY,
@@ -772,6 +786,9 @@ async function main() {
     setInterval(() => reconcileControllers().catch(err => console.error('[C3] device reconcile failed:', err.message)), 60000).unref();
     setTimeout(() => reconcileControllers().catch(() => {}), 15000).unref();
   }
+
+  scheduleDailyClockSet({ cfg: CLOCK, boards: () => [...controllers.values()], allowed: () => !ADAPTER_READ_ONLY });
+  if (CLOCK.enabled && ADAPTER_READ_ONLY) console.warn('[Clock] board clocks will NOT be set: adapter is read-only (ADAPTER_READ_ONLY)');
 
   console.log(ADAPTER_READ_ONLY
     ? '[Control] READ-ONLY mode: card/door/schedule/board writes are blocked (door open and monitoring work)'
