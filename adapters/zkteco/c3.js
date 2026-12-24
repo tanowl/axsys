@@ -191,6 +191,15 @@ const fmtDrift = s => (s == null ? '?' : `${s > 0 ? '+' : s < 0 ? '-' : '+'}${Ma
 
 // Live (0x0B poll) record size: 16 bytes with an integer pin, 36 with a text pin. The schema
 // decides; if the reply length only fits the other size, trust the length.
+// True when a poll reply body is parameter text (`Name=value`, optionally several, separated by
+// commas, tabs or CR/LF, NUL-padded), not live records. A real record can never pass: its door
+// byte (1-4) and verify-type byte are control characters.
+function isParamText(body) {
+  if (!body || body.length < 3) return false;
+  const s = body.toString('latin1').replace(/\0+$/, '');
+  return /^[A-Za-z][A-Za-z0-9_~]*=/.test(s) && /^[\x20-\x7e\t\r\n]*$/.test(s);
+}
+
 function rtRecordSize(bodyLen, textPin) {
   const want = textPin ? 36 : 16, other = textPin ? 16 : 36;
   if (bodyLen % want !== 0 && bodyLen % other === 0) return other;
@@ -976,6 +985,13 @@ class C3Controller extends EventEmitter {
     let count = 0;
     for (const fr of frames) {
      const body = this._hasSession() || this.variant === 'B' ? fr.subarray(4) : fr; // strip echoed session token
+     // A late answer to a parameter read (readParams, e.g. readClock's `DateTime=8671447` after its
+     // 1500 ms wait ran out) can arrive as the next poll's reply. It is key=value text, not records:
+     // 16 bytes of it decoded as a junk event on a production board after a clock set, 2026-12-24.
+     if (isParamText(body)) {
+      console.log(`[C3] ${this.name}: ignored a late parameter reply in a poll: ${body.toString('ascii').slice(0, 60)}`);
+      continue;
+     }
      const size = rtRecordSize(body.length, this._textPin());
      for (let off = 0; off + size <= body.length; off += size) {
       const f = decodeRtRecord(body.subarray(off, off + size));
@@ -2072,4 +2088,4 @@ function buildIntVal(n) {
   return Buffer.concat([Buffer.from([bytes]), le]);
 }
 
-module.exports = { siteZkTime, siteWallFields, clockDrift, zkWallSeconds, plausibleZkTime, parseParams, KNOWN_PARAMS, DOOR_PARAMS, DEVICE_INFO_PARAMS, NOT_AN_OPEN, rtRecordSize, decodeRtRecord, A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };
+module.exports = { isParamText, siteZkTime, siteWallFields, clockDrift, zkWallSeconds, plausibleZkTime, parseParams, KNOWN_PARAMS, DOOR_PARAMS, DEVICE_INFO_PARAMS, NOT_AN_OPEN, rtRecordSize, decodeRtRecord, A_FULL_INIT, SYSTEM_EVENTS, parseTableRows, parseUserRow, boardDate, parseHistoryRecords, HISTORY_QUERY, NEWRECORD_QUERY, decodeZkTime, encodeZkTime, zkTimeToLocalString, C3Controller, CMD, EVENT_TYPE, TIMEZONE_DAYS, ZKTECO_EPOCH, buildFrame, buildTimezoneCmd, parseFrame, parseSchema, encodePin, checksum, HS_CONNECT, HS_AUTH, HS_SCHEMA, HS_COMMKEY };

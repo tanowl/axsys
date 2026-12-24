@@ -211,3 +211,28 @@ test('settings and next run', () => {
   assert.equal(n.getDate(), 25); assert.equal(n.getHours(), 3); assert.equal(n.getMinutes(), 30);
   assert.equal(nextRunAt({ hour: 3, minute: 30 }, new Date(2026, 11, 24, 1, 0)).getDate(), 24);
 });
+
+// Production, 2026-12-24 09:32: a readClock DateTime reply arrived after its 1500 ms wait and was
+// taken as the next poll's reply; its 16 bytes decoded as a junk "Event 54" on Garage Gates.
+test('a late DateTime reply arriving as a poll reply is not taken as a card event', () => {
+  for (const variant of ['A', 'B']) {
+    const { c } = board(variant);
+    const events = [];
+    c.on('event', e => events.push(e));
+    const text = Buffer.from('DateTime=8671447', 'ascii');
+    const reply = variant === 'B' ? Buffer.concat([Buffer.from('20b7fefe', 'hex'), text]) : text;
+    assert.equal(c._parseRtRecords(reply), 0, variant);
+    assert.equal(events.length, 0, variant);
+  }
+});
+
+test('isParamText: parameter text yes, live records no', () => {
+  const { isParamText } = require('../c3');
+  assert.equal(isParamText(Buffer.from('DateTime=8671447')), true);
+  assert.equal(isParamText(Buffer.from('LockCount=4,ReaderCount=4\0\0')), true);
+  assert.equal(isParamText(Buffer.from('CMPT=')), true);
+  assert.equal(isParamText(Buffer.from('00000000000000000200ff006a137b33', 'hex')), false);   // idle record
+  // a swipe record whose card and pin bytes happen to be printable is still a record (door byte 2)
+  assert.equal(isParamText(Buffer.from('4461743d41424344040200016a137b33', 'hex')), false);
+  assert.equal(isParamText(Buffer.alloc(0)), false);
+});
