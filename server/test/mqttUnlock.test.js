@@ -5,6 +5,7 @@ const { makeHandler, configFromEnv, parseDoorList, doorIdFromTopic } = require('
 
 const DOORS = {
   9:  { id: 9, name: 'U1-21Door1', door_number: 1, device_type: 'C3-400' },
+  10: { id: 10, name: 'U1-21Door2', door_number: 2, device_type: 'C3-400' },
   20: { id: 20, name: 'Orphan', door_number: 1, device_type: null },
 };
 
@@ -23,7 +24,7 @@ function setup(over = {}) {
     now: () => clock,
     ...over,
   };
-  const cfg = { prefix: 'axsys', doors: new Set([9, 20]), username: 'unlockr', seconds: 5, debounceMs: 3000, log: { log() {}, warn() {} } };
+  const cfg = { prefix: 'axsys', doors: new Set([9, 10, 20]), username: 'unlockr', seconds: 5, debounceMs: 3000, log: { log() {}, warn() {} } };
   return { handle: makeHandler(deps, cfg), sent, audits, unlocks, tick: ms => { clock += ms; } };
 }
 
@@ -63,14 +64,40 @@ test('ignores retained messages and other topics', async () => {
   assert.strictEqual(s.unlocks.length + s.sent.length, 0);
 });
 
-test('a repeat within the debounce window is ignored, later ones open again', async () => {
+test('a repeat within the debounce opens nothing but is answered ON; later ones open again', async () => {
   const s = setup();
   await s.handle('axsys/door/9/open', 'ON');
   s.tick(1000);
-  assert.deepStrictEqual(await s.handle('axsys/door/9/open', 'ON'), { ignored: 'repeat' });
+  assert.deepStrictEqual(await s.handle('axsys/door/9/open', 'ON'), { ignored: 'repeat', reply: 'ON' });
+  assert.strictEqual(s.unlocks.length, 1, 'the repeat sends nothing to the board');
+  assert.strictEqual(s.audits.length, 1, 'and is not audited as a second open');
   s.tick(2500);
   assert.deepStrictEqual(await s.handle('axsys/door/9/open', 'ON'), { ok: true });
   assert.strictEqual(s.unlocks.length, 2);
+  assert.deepStrictEqual(s.sent.map(x => x[1]), ['ON', 'ON', 'ON'], 'every press gets a reply, so Unlockr never times out');
+});
+
+test('a repeat while the first open is still in progress waits for it and gets the same reply', async () => {
+  let finish;
+  const s = setup({ forDoor: () => ({ unlock: () => new Promise(r => { finish = r; }) }) });
+  const first = s.handle('axsys/door/9/open', 'ON');
+  await new Promise(r => setImmediate(r));
+  s.tick(2000);
+  const second = s.handle('axsys/door/9/open', 'ON');
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(s.sent.length, 0, 'no reply for either until the board answers');
+  finish({ status: 503, body: {} });
+  assert.deepStrictEqual(await first, { ok: false, reason: 'board reconnecting' });
+  assert.deepStrictEqual(await second, { ignored: 'repeat', reply: 'FAIL: board reconnecting' });
+  assert.deepStrictEqual(s.sent, [['axsys/door/9/result', 'FAIL: board reconnecting'], ['axsys/door/9/result', 'FAIL: board reconnecting']]);
+});
+
+test('repeats are per door: a quick press on another door opens it', async () => {
+  const s = setup();
+  await s.handle('axsys/door/9/open', 'ON');
+  s.tick(500);
+  assert.deepStrictEqual(await s.handle('axsys/door/10/open', 'ON'), { ok: true });
+  assert.deepStrictEqual(s.unlocks.map(u => u.doorName), ['U1-21Door1', 'U1-21Door2']);
 });
 
 test('board refusal or outage replies FAIL; refusal is audited', async () => {
@@ -149,14 +176,17 @@ test('ping: a fault in the handler still replies FAIL', async () => {
   assert.deepStrictEqual(s2, [['axsys/ping/result', 'FAIL: broker gone']]);
 });
 
-test('ping: retained ignored, repeats debounced, other prefix ignored', async () => {
-  const s = setup();
+test('ping: retained ignored, a repeat gets the previous reply without a new check, other prefix ignored', async () => {
+  let checks = 0;
+  const s = setup({ health: async () => { checks++; return { status: 200, body: { connected: 1 } }; } });
   assert.deepStrictEqual(await s.handle('axsys/ping', '', { retain: true }), { ignored: 'retained' });
   assert.deepStrictEqual(await s.handle('other/ping', ''), { ignored: 'topic' });
   assert.deepStrictEqual(await s.handle('axsys/ping', ''), { ok: true });
   s.tick(1000);
-  assert.deepStrictEqual(await s.handle('axsys/ping', ''), { ignored: 'repeat' });
+  assert.deepStrictEqual(await s.handle('axsys/ping', ''), { ignored: 'repeat', reply: 'ON' });
+  assert.strictEqual(checks, 1);
   s.tick(2500);
   assert.deepStrictEqual(await s.handle('axsys/ping', ''), { ok: true });
-  assert.strictEqual(s.sent.length, 2);
+  assert.strictEqual(checks, 2);
+  assert.deepStrictEqual(s.sent.map(x => x[1]), ['ON', 'ON', 'ON']);
 });

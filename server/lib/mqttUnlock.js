@@ -17,7 +17,9 @@
 //   - Retained messages are ignored, so a stray retained "open" can't open a
 //     door each time AXSYS reconnects. The session is clean, so requests sent
 //     while AXSYS was down are dropped rather than replayed later.
-//   - A repeat request for the same door within MQTT_UNLOCK_DEBOUNCE_MS is ignored.
+//   - A repeat request for the same door within MQTT_UNLOCK_DEBOUNCE_MS opens nothing: it
+//     gets the same reply as the request it repeats (ON or FAIL), sent once that one is
+//     answered, so a quick second press on the phone doesn't time out and show "failed".
 //   - Board reconnecting (C3 variant B boards reset about hourly, ~16 s each): the adapter holds
 //     the open until the board is back, up to ZK_OPEN_WAIT_MS (20 s) from when the message got
 //     here, and never sends it later. Then the reply is FAIL: board reconnecting. The server's
@@ -28,7 +30,8 @@
 // answered on <prefix>/ping/result with ON when the zkteco adapter answers and
 // at least one board is connected, else FAIL: adapter unreachable / FAIL: no
 // boards connected. Nothing is opened, so no user check and no audit entry;
-// retained messages and repeats within the debounce are ignored, as for opens.
+// retained messages are ignored, and a repeat within the debounce gets the
+// previous ping's reply, as for opens.
 //
 // Off unless MQTT_URL is set. See docs/UNLOCKR.md.
 
@@ -73,35 +76,71 @@ function makeHandler(deps, cfg) {
   const debounceMs = cfg.debounceMs ?? 3000;
   const log = cfg.log || console;
   const now = deps.now || Date.now;
-  const lastOpen = new Map(); // door id → ms of the last accepted request
-  let lastPing = -Infinity;
+  // door id → { t: ms of the last accepted request, answer: Promise of its reply message }
+  const lastOpen = new Map();
+  let lastPing = { t: -Infinity, answer: null };
 
-  async function ping(packet) {
-    if (packet.retain) return { ignored: 'retained' };
-    const t = now();
-    if (t - lastPing < debounceMs) return { ignored: 'repeat' };
-    lastPing = t;
-    const reply = msg => deps.publish(`${prefix}/ping/result`, msg);
+  // A repeat within the debounce: send the reply the earlier request got (or will get).
+  async function repeatReply(prev, reply) {
+    const msg = await prev.answer.catch(err => `FAIL: ${err.message}`);
+    await reply(msg);
+    return { ignored: 'repeat', reply: msg };
+  }
+
+  // The adapter's health → { ok, reason }. Logs a failure; publishes nothing.
+  async function checkHealth() {
     let res;
     try {
       res = await deps.health();
     } catch (err) {
       log.warn(`[mqtt-unlock] ping: adapter unreachable (${err.message})`);
-      await reply('FAIL: adapter unreachable');
       return { ok: false, reason: 'adapter unreachable' };
     }
     if (!res || res.status !== 200 || !res.body || typeof res.body !== 'object') {
       log.warn(`[mqtt-unlock] ping: adapter unreachable (status ${res && res.status})`);
-      await reply('FAIL: adapter unreachable');
       return { ok: false, reason: 'adapter unreachable' };
     }
     if (!(Number(res.body.connected) > 0)) {
       log.warn(`[mqtt-unlock] ping: no boards connected (${Number(res.body.controllers) || 0} configured)`);
-      await reply('FAIL: no boards connected');
       return { ok: false, reason: 'no boards connected' };
     }
-    await reply('ON');
     return { ok: true };
+  }
+
+  async function ping(packet) {
+    if (packet.retain) return { ignored: 'retained' };
+    const reply = msg => deps.publish(`${prefix}/ping/result`, msg);
+    const t = now();
+    if (t - lastPing.t < debounceMs) return repeatReply(lastPing, reply);
+    const check = checkHealth();
+    lastPing = { t, answer: check.then(r => r.ok ? 'ON' : `FAIL: ${r.reason}`) };
+    const result = await check;
+    await reply(await lastPing.answer);
+    return result;
+  }
+
+  // Opens a door already checked as allowed → { result, msg } where msg is the reply to send.
+  async function openDoor(doorId, door, board, user, t) {
+    const fail = reason => {
+      log.warn(`[mqtt-unlock] door ${doorId} refused: ${reason}`);
+      return { result: { ok: false, reason }, msg: `FAIL: ${reason}` };
+    };
+    let result;
+    try {
+      result = await board.unlock({ doorNumber: door.door_number, doorName: door.name, seconds: cfg.seconds, receivedAt: t });
+    } catch (err) {
+      return fail(`controller unreachable (${err.message})`);
+    }
+    const req = { user: { id: user.id, username: user.username, role: user.role }, ip: null };
+    if (result.status !== 200) {
+      await deps.audit(req, 'Remote unlock failed', `${door.name} (id:${doorId}) · via MQTT · status ${result.status}`);
+      // 503: the board was not connected in time (reconnecting); nothing was sent to it.
+      if (result.status === 503) return fail('board reconnecting');
+      return fail(`controller refused (status ${result.status})`);
+    }
+    await deps.audit(req, 'Remote unlock', `${door.name} (id:${doorId}) · via MQTT`);
+    log.log(`[mqtt-unlock] opened ${door.name} (id:${doorId})`);
+    return { result: { ok: true }, msg: 'ON' };
   }
 
   return async function handle(topic, payload, packet = {}) {
@@ -129,7 +168,11 @@ function makeHandler(deps, cfg) {
     };
 
     const t = now();   // when the request got here: the adapter's hold is counted from this
-    if (t - (lastOpen.get(doorId) ?? -Infinity) < debounceMs) return { ignored: 'repeat' };
+    const prev = lastOpen.get(doorId);
+    if (prev && t - prev.t < debounceMs) {
+      log.log(`[mqtt-unlock] door ${doorId}: repeat within ${debounceMs} ms, answered as the request before it`);
+      return repeatReply(prev, reply);
+    }
 
     if (!cfg.doors.has(doorId)) return refuse('door not enabled for remote open');
 
@@ -141,24 +184,11 @@ function makeHandler(deps, cfg) {
     const board = deps.forDoor(door);
     if (!board || !deps.supports(door.device_type, 'unlock')) return refuse(`${door.name} has no controller AXSYS can open it with`);
 
-    lastOpen.set(doorId, t);
-    let result;
-    try {
-      result = await board.unlock({ doorNumber: door.door_number, doorName: door.name, seconds: cfg.seconds, receivedAt: t });
-    } catch (err) {
-      return refuse(`controller unreachable (${err.message})`);
-    }
-    const req = { user: { id: user.id, username: user.username, role: user.role }, ip: null };
-    if (result.status !== 200) {
-      await deps.audit(req, 'Remote unlock failed', `${door.name} (id:${doorId}) · via MQTT · status ${result.status}`);
-      // 503: the board was not connected in time (reconnecting); nothing was sent to it.
-      if (result.status === 503) return refuse('board reconnecting');
-      return refuse(`controller refused (status ${result.status})`);
-    }
-    await deps.audit(req, 'Remote unlock', `${door.name} (id:${doorId}) · via MQTT`);
-    log.log(`[mqtt-unlock] opened ${door.name} (id:${doorId})`);
-    await reply('ON');
-    return { ok: true };
+    const opening = openDoor(doorId, door, board, user, t);
+    lastOpen.set(doorId, { t, answer: opening.then(o => o.msg) });
+    const { result, msg } = await opening;
+    await reply(msg);
+    return result;
   };
 }
 

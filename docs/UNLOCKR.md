@@ -47,7 +47,8 @@ doors, so re-adding a board gives its doors new ids. `axsys` is the default pref
   Deactivate it in User Management and every MQTT open is refused straight away.
 - Retained messages are ignored on reconnect. The session is clean, so requests
   sent while AXSYS is down are dropped rather than replayed later. A repeat for the
-  same door within 3 s is ignored.
+  same door within 3 s opens nothing, but gets the same reply as the press before
+  it (ON or FAIL), so a quick second press doesn't show "failed".
 - Anyone who can publish to the broker can request an open, so require a password
   on the broker and, ideally, an ACL (below).
 
@@ -135,7 +136,7 @@ Any message on `axsys/ping` is answered on `axsys/ping/result`:
 - `FAIL: no boards connected`: the adapter answered, but no board is connected
 
 It opens nothing, needs no `unlockr` user and writes no audit entry. Retained
-messages and repeats within 3 s are ignored. Failures are logged as
+messages are ignored; a repeat within 3 s gets the previous ping's reply. Failures are logged as
 `[mqtt-unlock] ping: …`. As an Unlockr device:
 
 ```json
