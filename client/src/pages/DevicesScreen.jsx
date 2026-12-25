@@ -442,16 +442,20 @@ export function DevicesScreen() {
           </div>
         </div>
         <div style={{fontSize:12,color:'var(--slate-400)',marginTop:6}}>Blank values inherit the System defaults. Per-device settings apply when cards are pushed to this controller.</div>
-        {bt.supports(f.type,'serial') && <div className="field"><label htmlFor="device-serial">Serial number</label>
-          <input id="device-serial" name="serial_number" value={f.serial_number||''} onChange={e=>setF({...f,serial_number:e.target.value})} placeholder="e.g. DGD0000000000000001 (on the board sticker)"/>
-          <div style={{fontSize:12,color:'var(--slate-400)',marginTop:4}}>Needed for live card events and the stored-log import. A new or changed board is picked up by the adapter within about a minute — no restart.</div>
-        </div>}
-        {f.id && bt.supports(f.type,'serial') && <div className="field"><label>Firmware</label>
-          <div style={{fontFamily:'DM Mono',fontSize:13}}>{f.firmware || <span style={{color:'var(--slate-400)',fontFamily:'inherit'}}>Not read yet</span>}</div>
-          <div style={{fontSize:12,color:'var(--slate-400)',marginTop:4}}>{f.firmware
-            ? `Read from the board${f.firmware_read_at ? `; this version first seen ${fmtDateTime(f.firmware_read_at)}` : ''}. Updated within about 5 minutes of the board connecting.`
-            : 'Read from the board by the adapter shortly after it connects, then shown here within about 5 minutes.'}</div>
-        </div>}
+        {bt.supports(f.type,'serial') && <>
+          <div className="grid2">
+            <div className="field"><label htmlFor="device-serial">Serial number</label>
+              <input id="device-serial" name="serial_number" value={f.serial_number||''} onChange={e=>setF({...f,serial_number:e.target.value})} placeholder="e.g. DGD0000000000000001 (on the board sticker)"/>
+            </div>
+            <div className="field"><label>Firmware</label>
+              <div style={{fontFamily:'DM Mono',fontSize:13,padding:'7px 0'}} title={f.firmware_read_at ? `Read from the board; this version first seen ${fmtDateTime(f.firmware_read_at)}` : 'Read from the board by the adapter shortly after it connects'}>
+                {f.firmware || <span style={{color:'var(--slate-400)',fontFamily:'inherit'}}>{f.id ? 'Not read yet' : 'Read once the board is added'}</span>}
+                {f.firmware && f.firmware_read_at && <span style={{color:'var(--slate-400)',fontFamily:'inherit',fontSize:12,marginLeft:8}}>since {fmtDateTime(f.firmware_read_at)}</span>}
+              </div>
+            </div>
+          </div>
+          <div style={{fontSize:12,color:'var(--slate-400)',margin:'-2px 0 6px'}}>Serial: needed for live card events and the stored-log import; a new or changed board is picked up within about a minute. Firmware is read from the board and shown within about 5 minutes of it connecting.</div>
+        </>}
         {bt.supports(f.type,'password') && <>
           <div style={{fontWeight:700,fontSize:13.5,textTransform:'uppercase',letterSpacing:.5,color:'var(--slate-800)',margin:'16px 0 8px'}}>Board Password (ZKTeco)</div>
           <div className="field"><label htmlFor="device-password">Communication password</label>
@@ -491,7 +495,7 @@ export function DevicesScreen() {
           <span style={{fontWeight:600,fontSize:13.5}}>Clear data in the device when adding</span>
         </label>}
         {!f.id && bt.supports(f.type,'wipe') && <div style={{fontSize:12,color:'var(--rose)',marginTop:4}}>Deletes all cards and access rules stored on the board (except the event record). The controller must already be online, otherwise the device will not be added.</div>}
-        <div style={{display:'flex',gap:8,justifyContent:'flex-end',marginTop:8}}>
+        <div className="modal-actions">
           <button onClick={()=>setDevModal(false)}>Cancel</button>
           <button className="primary" onClick={handleSave} disabled={saving||!f.name||!f.ip}>{saving?'Saving…':'Save Device'}</button>
         </div>
@@ -527,7 +531,7 @@ export function DevicesScreen() {
         )}
         <div style={{fontSize:12,color:'var(--slate-400)',marginTop:6}}>Each door maps to a physical door port on a ZKTeco C3 controller.</div>
         {doorSaveError && <div className="error-banner" style={{marginTop:10}}><i className="ti ti-alert-circle"/>{doorSaveError}</div>}
-        <div style={{display:'flex',gap:8,justifyContent:'flex-end',marginTop:8}}>
+        <div className="modal-actions">
           <button onClick={()=>setDoorModal(null)}>Cancel</button>
           <button className="primary" onClick={handleSaveDoor} disabled={savingDoor||!dF.name||!dF.device_id}>{savingDoor?'Saving…':'Save Door'}</button>
         </div>
@@ -591,7 +595,7 @@ export function DevicesScreen() {
               <label htmlFor="del-confirm">Type the device name <b>{delAsk.name}</b> to confirm</label>
               <input id="del-confirm" autoComplete="off" value={delTyped} onChange={e => setDelTyped(e.target.value)} placeholder={delAsk.name}/>
             </div>
-            <div style={{ display:'flex', gap:8, marginTop:16, justifyContent:'flex-end' }}>
+            <div className="modal-actions">
               <button className="ghost" onClick={() => setDelAsk(null)} disabled={deleting}>Cancel</button>
               <button className="danger" disabled={deleting || delTyped !== delAsk.name} onClick={runDel}>{deleting ? 'Deleting…' : 'Delete device and its AXSYS records'}</button>
             </div>
@@ -625,7 +629,7 @@ export function DevicesScreen() {
               <div style={{ fontSize:12.5, color:'var(--slate-500)', marginTop:10 }}>
                 Either way, the board's door settings and schedules are replaced with AXSYS's.
               </div>
-              <div style={{ display:'flex', gap:8, marginTop:16, justifyContent:'flex-end' }}>
+              <div className="modal-actions">
                 <button className="ghost" onClick={() => setReplaceAsk(null)}>Cancel</button>
                 <button className="primary" onClick={runReplace}>{replaceWipe ? 'Wipe and load' : 'Add cards'}</button>
               </div>

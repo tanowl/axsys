@@ -140,7 +140,7 @@ function TokenModal({ token, personId, onClose, onSaved }) {
           <i className="ti ti-alert-triangle" style={{ marginRight:6 }}/>Lost cards are immediately blocked at all readers.
         </div>
       )}
-      <div style={{ display:'flex', gap:8, justifyContent:'flex-end' }}>
+      <div className="modal-actions">
         <button onClick={onClose}>Cancel</button>
         <button className="primary" onClick={handleSave} disabled={loading || !f.number}>
           {loading ? 'Saving…' : 'Save Card'}
@@ -301,7 +301,7 @@ function PersonModal({ person, onClose, onSaved, onChanged, openCard }) {
         </div>
       ))}
 
-      <div style={{ display:'flex', gap:8, justifyContent:'flex-end', marginTop:20 }}>
+      <div className="modal-actions">
         <button onClick={onClose}>Cancel</button>
         <button className="primary" onClick={handleSave} disabled={loading || !f.first_name || !f.last_name}>
           {loading ? 'Saving…' : 'Save Person'}
@@ -357,7 +357,7 @@ function NewTokenInline({ onAdd, onClose }) {
         onRemove={list => setSelectedGroupIds(p => p.filter(x => !list.includes(x)))}
       />
     </div>
-    <div style={{ display:'flex', gap:8, justifyContent:'flex-end', marginTop:12 }}>
+    <div className="modal-actions">
       <button onClick={onClose}>Cancel</button>
       <button className="primary" onClick={() => onAdd({ ...f, group_ids: selectedGroupIds, id: 'new-' + Date.now() })} disabled={!f.number}>Add</button>
     </div>
@@ -828,7 +828,7 @@ export default function PersonnelScreen({ schedules = [] }) {
                 ))}
               </div>
             )}
-            <div style={{ display:'flex', gap:8, marginTop:16, justifyContent:'flex-end' }}>
+            <div className="modal-actions">
               <button className="ghost" onClick={() => setImportPreview(null)}>Cancel</button>
               <button className="primary" onClick={handleConfirmImport} disabled={importing}>
                 {importing ? 'Importing…' : `Import ${importPreview.report.persons.length} people`}
@@ -892,7 +892,7 @@ export default function PersonnelScreen({ schedules = [] }) {
                 <p style={{ margin:'14px 0 6px', opacity: clearState.exported ? 1 : .45 }}><strong>Step 2.</strong> Type <code>{clearState.info.confirm}</code> to confirm.</p>
                 <input value={clearState.typed} disabled={!clearState.exported} onChange={e => setClearState(c => ({ ...c, typed: e.target.value }))} placeholder={clearState.info.confirm} style={{ width:'100%' }}/>
                 {clearState.error && <p style={{ color:'var(--red, #c0392b)' }}>{clearState.error}</p>}
-                <div style={{ display:'flex', gap:8, justifyContent:'flex-end', marginTop:16 }}>
+                <div className="modal-actions">
                   <button className="ghost" onClick={() => setClearState(null)}>Cancel</button>
                   <button className="danger" disabled={!clearState.exported || clearState.typed !== clearState.info.confirm || clearState.busy} onClick={clearGo}>
                     {clearState.busy ? 'Clearing…' : 'Clear personnel'}

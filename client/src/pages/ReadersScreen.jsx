@@ -86,7 +86,7 @@ export function ReadersScreen() {
           <div className="field"><label htmlFor="reader-ip">TCP/IP (optional)</label><input id="reader-ip" name="ip" value={f.ip||''} onChange={e=>setF({...f,ip:e.target.value})} placeholder="192.168.x.x"/></div>
         </div>
         <div className="field"><label htmlFor="reader-direction">Direction</label><select id="reader-direction" name="direction" value={f.direction} onChange={e=>setF({...f,direction:e.target.value})}><option value="in">IN</option><option value="out">OUT</option></select></div>
-        <div style={{display:'flex',gap:8,justifyContent:'flex-end',marginTop:8}}>
+        <div className="modal-actions">
           <button onClick={()=>setModal(false)}>Cancel</button>
           <button className="primary" onClick={handleSave} disabled={saving||!f.name||!f.device_id||!f.door_id}>{saving?'Saving…':'Save'}</button>
         </div>

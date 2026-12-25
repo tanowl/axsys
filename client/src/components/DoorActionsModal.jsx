@@ -344,7 +344,7 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
             )}
           </>}
 
-          <div style={{ display:'flex', gap:8, justifyContent:'flex-end', borderTop:'1px solid var(--border)', paddingTop:12 }}>
+          <div className="modal-actions">
             <button onClick={onClose}>Close</button>
             {isAdmin && <button className="ghost" onClick={() => setEditing(true)}><i className="ti ti-edit" style={{ marginRight:6 }}/>Edit Door</button>}
           </div>

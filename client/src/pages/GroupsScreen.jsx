@@ -185,7 +185,7 @@ function GroupModal({ group, onClose, onSaved, allDoors, schedules }) {
         onChange={door_ids => setF({ ...f, door_ids })}
       />
 
-      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 20 }}>
+      <div className="modal-actions">
         <button onClick={onClose}>Cancel</button>
         <button className="primary" onClick={handleSave} disabled={loading || !f.name}>
           {loading ? 'Saving…' : 'Save Group'}

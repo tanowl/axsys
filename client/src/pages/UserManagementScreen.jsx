@@ -117,7 +117,7 @@ export function UserManagementScreen() {
             <div className="field"><label htmlFor="user-password">Password</label><input id="user-password" name="password" type="password" value={f.password} onChange={e=>setF({...f,password:e.target.value})} placeholder="Min 8 characters" autoComplete="new-password"/></div>
             <div className="field"><label htmlFor="user-confirm-password">Confirm Password</label><input id="user-confirm-password" name="confirm_password" type="password" value={f.confirm} onChange={e=>setF({...f,confirm:e.target.value})} autoComplete="new-password"/></div>
           </div>
-          <div style={{display:'flex',gap:8,justifyContent:'flex-end',marginTop:8}}>
+          <div className="modal-actions">
             <button onClick={()=>setModal(null)}>Cancel</button>
             <button className="primary" onClick={handleSave} disabled={saving||!f.username||!f.full_name}>{saving?'Saving…':'Save User'}</button>
           </div>

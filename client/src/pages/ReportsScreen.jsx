@@ -122,7 +122,7 @@ function RegisterCardModal({ cardNumber, door, persons, onClose, onSaved }) {
           <div className="field"><label htmlFor="reports-last-name">Last Name *</label><input id="reports-last-name" name="last_name" value={newLast} onChange={e => setNewLast(e.target.value)}/></div>
         </div>
       </>}
-      <div style={{ display:'flex', gap:8, justifyContent:'flex-end', marginTop:16, paddingTop:16, borderTop:'1px solid var(--border)' }}>
+      <div className="modal-actions">
         <button onClick={onClose}>Cancel</button>
         <button className="primary" disabled={loading || (mode==='existing'?(!selected || (action==='replace' && !replaceTid)):(!newFirst||!newLast))} onClick={handleSave}>
           <i className="ti ti-user-check" style={{ marginRight:6 }}/>{loading ? 'Saving…' : (mode==='existing' && action==='replace' ? 'Replace card' : 'Register Card')}
