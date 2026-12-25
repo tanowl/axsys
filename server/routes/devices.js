@@ -427,5 +427,6 @@ router.get('/:id/sync/log', requireAuth, requireAdmin, async (req, res) => {
 
 try { require('../lib/offlineAlert').start(); } catch (e) { console.error('[Alert] not started:', e.message); }
 try { require('../lib/syncMonitor').start(); } catch (e) { console.error('[Sync] not started:', e.message); }
+try { require('../lib/firmware').start(); } catch (e) { console.error('[Firmware] not started:', e.message); }
 
 module.exports = router;

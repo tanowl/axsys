@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS devices (
   wiegand_format_id INT UNSIGNED NULL,    -- per-device Wiegand format; NULL = system default
   wiegand_params    JSON NULL,            -- per-device parameter overrides, e.g. {"duplicate_card_policy":"allow"}
   last_seen   DATETIME,
+  firmware    VARCHAR(64) NULL,           -- board firmware version as the adapter last read it (e.g. "AC Ver 4.7.8.3033")
+  firmware_read_at DATETIME NULL,         -- UTC, when that version was first seen
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );

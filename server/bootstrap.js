@@ -154,6 +154,11 @@ async function applyMigrations() {
      WHERE table_schema = DATABASE() AND table_name = 'devices'`
   );
   const devCols = new Set(devRows.map(r => r.column_name));
+  if (!devCols.has('firmware')) {
+    await pool.query("ALTER TABLE devices ADD COLUMN firmware VARCHAR(64) NULL COMMENT 'board firmware version as the adapter last read it' AFTER last_seen");
+    await pool.query("ALTER TABLE devices ADD COLUMN firmware_read_at DATETIME NULL COMMENT 'UTC, when that version was first seen' AFTER firmware");
+    console.log('[DB] Migration: added devices.firmware, devices.firmware_read_at');
+  }
   if (!devCols.has('password')) {
     await pool.query("ALTER TABLE devices ADD COLUMN password VARCHAR(64) NULL COMMENT 'ZKTeco board/device comm password; NULL = site-wide default (ZK_PASSWORD)' AFTER serial_number");
     console.log('[DB] Migration: added devices.password');

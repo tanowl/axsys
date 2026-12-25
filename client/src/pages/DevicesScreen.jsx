@@ -350,7 +350,8 @@ export function DevicesScreen() {
             <tr key={d.id}>
               <td style={{fontWeight:500}}>{d.name}</td>
               <td><span style={{fontFamily:'DM Mono',fontSize:13,color:'var(--indigo)'}}>{d.ip}</span></td>
-              <td><span className="badge b-indigo">{d.type}</span></td>
+              <td><span className="badge b-indigo">{d.type}</span>
+                {d.firmware && <div style={{fontSize:11.5,color:'var(--slate-400)',fontFamily:'DM Mono',marginTop:3}} title={d.firmware_read_at ? `Firmware read from the board; this version first seen ${fmtDateTime(d.firmware_read_at)}` : 'Firmware read from the board'}>{d.firmware}</div>}</td>
               <td>{d.door_count}</td>
               <td><span style={{fontSize:13}}>{fmt.name}{fmt.systemDefault && <span className="badge b-slate" style={{marginLeft:6,fontSize:12}}>default</span>}</span></td>
               <td>{d.has_password ? <span className="badge b-amber" title="Per-device board password set"><i className="ti ti-lock" style={{marginRight:4}}/>pwd</span> : <span className="badge b-slate" title="Uses the site-wide ZK_PASSWORD (or none)">default pwd</span>}</td>
@@ -444,6 +445,12 @@ export function DevicesScreen() {
         {bt.supports(f.type,'serial') && <div className="field"><label htmlFor="device-serial">Serial number</label>
           <input id="device-serial" name="serial_number" value={f.serial_number||''} onChange={e=>setF({...f,serial_number:e.target.value})} placeholder="e.g. DGD0000000000000001 (on the board sticker)"/>
           <div style={{fontSize:12,color:'var(--slate-400)',marginTop:4}}>Needed for live card events and the stored-log import. A new or changed board is picked up by the adapter within about a minute — no restart.</div>
+        </div>}
+        {f.id && bt.supports(f.type,'serial') && <div className="field"><label>Firmware</label>
+          <div style={{fontFamily:'DM Mono',fontSize:13}}>{f.firmware || <span style={{color:'var(--slate-400)',fontFamily:'inherit'}}>Not read yet</span>}</div>
+          <div style={{fontSize:12,color:'var(--slate-400)',marginTop:4}}>{f.firmware
+            ? `Read from the board${f.firmware_read_at ? `; this version first seen ${fmtDateTime(f.firmware_read_at)}` : ''}. Updated within about 5 minutes of the board connecting.`
+            : 'Read from the board by the adapter shortly after it connects, then shown here within about 5 minutes.'}</div>
         </div>}
         {bt.supports(f.type,'password') && <>
           <div style={{fontWeight:700,fontSize:13.5,textTransform:'uppercase',letterSpacing:.5,color:'var(--slate-800)',margin:'16px 0 8px'}}>Board Password (ZKTeco)</div>

@@ -55,4 +55,7 @@ function zktecoDriver(device, call = defaultCall) {
   };
 }
 
-module.exports = { zktecoDriver, READ_TIMEOUT_MS, WIPE_TIMEOUT_MS, UNLOCK_TIMEOUT_MS };
+// Every board the zkteco adapter runs: [{ name, ip, port, connected, firmware, lastSeen }].
+const zktecoBoards = (call = defaultCall) => call('/devices', null, 'GET', 5000);
+
+module.exports = { zktecoDriver, zktecoBoards, READ_TIMEOUT_MS, WIPE_TIMEOUT_MS, UNLOCK_TIMEOUT_MS };

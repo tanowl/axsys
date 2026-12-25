@@ -10,7 +10,7 @@
 // Adding a controller family = a driver file here plus its entry in DRIVERS.
 
 const { familyOf } = require('../boardTypes');
-const { zktecoDriver } = require('./zkteco');
+const { zktecoDriver, zktecoBoards } = require('./zkteco');
 const { mqttDriver, mqttStates } = require('./mqtt');
 const result = require('./result');
 
@@ -31,4 +31,4 @@ function forDoor(door) {
   return forDevice({ id: door.device_id, name: door.device_name, ip: door.device_ip, type: door.device_type });
 }
 
-module.exports = { forDevice, forDoor, mqttStates, DRIVERS, ...result };
+module.exports = { forDevice, forDoor, mqttStates, zktecoBoards, DRIVERS, ...result };
