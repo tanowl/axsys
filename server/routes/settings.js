@@ -42,7 +42,7 @@ function cardBitsOf(f) {
  * PINs, mobile/biometric IDs and non-numeric values skip range validation.
  */
 async function validateTokenNumber(type, number) {
-  if (!['card', 'fob', 'vehicle'].includes(type)) return null;
+  if (!['card', 'fob', 'vehicle', 'mobile'].includes(type)) return null;
   if (number == null || String(number).trim() === '') return null;
   const str = String(number).trim();
   if (!/^\d+$/.test(str)) return null; // not a decimal card value — nothing to range-check
@@ -63,7 +63,7 @@ async function validateTokenNumber(type, number) {
  * already assigned to another token, otherwise null.
  */
 async function checkDuplicatePolicy(type, number, excludeTokenId = 0) {
-  if (!['card', 'fob', 'vehicle'].includes(type)) return null;
+  if (!['card', 'fob', 'vehicle', 'mobile'].includes(type)) return null;
   if (number == null || String(number).trim() === '') return null;
   const policy = await getParameter('duplicate_card_policy', 'reject');
   if (policy !== 'reject') return null;
@@ -71,7 +71,7 @@ async function checkDuplicatePolicy(type, number, excludeTokenId = 0) {
     `SELECT t.id, p.first_name, p.last_name
      FROM tokens t
      JOIN persons p ON p.id = t.person_id
-     WHERE t.number = ? AND t.type IN ('card','fob','vehicle') AND t.id <> ?
+     WHERE t.number = ? AND t.type IN ('card','fob','vehicle','mobile') AND t.id <> ?
      LIMIT 1`,
     [String(number).trim(), Number(excludeTokenId) || 0]
   );

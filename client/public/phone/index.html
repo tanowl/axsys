@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="robots" content="noindex">
+  <title>Door</title>
+  <link rel="stylesheet" href="phone.css">
+  <script src="phone.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Door</h1>
+      <p id="who" class="muted"></p>
+    </header>
+
+    <!-- Shown when this browser can't use Bluetooth -->
+    <section id="no-ble" hidden>
+      <div class="notice warn">
+        <strong>This browser can't use Bluetooth.</strong>
+        <p>Open this page in <b>Chrome on Android</b>. iPhones need the app, which isn't available yet.</p>
+      </div>
+    </section>
+
+    <!-- Not set up yet -->
+    <section id="setup" hidden>
+      <div id="setup-code" hidden>
+        <p>This sets up this phone to open doors. It only needs doing once.</p>
+        <a id="app-link" class="button primary big" href="#">Set up in the AXSYS Door app</a>
+        <p class="hint muted">The app opens doors as you walk up. No app? <a href="axsys-door.apk">Download it</a> (Android), then tap the button again.</p>
+        <button id="btn-enrol" class="big">Set up in this browser instead</button>
+      </div>
+      <div id="setup-nocode" hidden>
+        <p>To set up this phone, scan the QR code you were given, or open the link you were sent.</p>
+      </div>
+    </section>
+
+    <!-- Set up: the open button -->
+    <section id="ready" hidden>
+      <button id="btn-open" class="primary huge">Open door</button>
+      <p class="hint muted">Stand at the door, tap Open, and pick the door in Chrome's list.</p>
+    </section>
+
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+
+    <details id="more">
+      <summary>More</summary>
+      <dl id="info"></dl>
+      <div id="manual">
+        <h2>Pilot: certificate by hand</h2>
+        <p class="muted">For testing with <code>issue.py</code> instead of AXSYS enrolment.</p>
+        <button id="btn-showkey">Show this phone's key</button>
+        <textarea id="phone-key" readonly rows="4" hidden></textarea>
+        <label for="cert-in">Certificate (base64)</label>
+        <textarea id="cert-in" rows="4" placeholder="Paste the output of issue.py cert --pub …"></textarea>
+        <button id="btn-savecert">Save certificate</button>
+      </div>
+      <button id="btn-forget" class="danger">Remove from this phone</button>
+    </details>
+  </main>
+</body>
+</html>

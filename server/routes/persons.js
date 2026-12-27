@@ -728,7 +728,7 @@ router.post('/', requireAuth, async (req, res) => {
     for (const t of tokens) {
       const err = await validateTokenForSave(t.type, t.number, 0);
       if (err) return res.status(400).json({ error: err });
-      if (['card','fob','vehicle'].includes(t.type)) {
+      if (['card','fob','vehicle','mobile'].includes(t.type)) {
         const key = String(t.number || '').trim();
         if (key && seen.has(key)) {
           return res.status(400).json({ error: `Duplicate card number ${t.number} within this person's tokens` });

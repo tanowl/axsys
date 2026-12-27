@@ -193,6 +193,33 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 
 -- ─────────────────────────────────────────────
+-- Phone credentials (BLE door reader, docs/BLE-READER.md)
+-- ─────────────────────────────────────────────
+-- One-time enrolment codes (only the SHA-256 is kept) and the phone enrolled for
+-- each `mobile` token. `wiegand` is the card number the certificate was signed
+-- for: after Replace card the old phone's row no longer counts as enrolled.
+CREATE TABLE IF NOT EXISTS mobile_enrol_codes (
+  id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  token_id    INT UNSIGNED NOT NULL,
+  code_hash   CHAR(64) NOT NULL UNIQUE,
+  expires_at  DATETIME NOT NULL,
+  used_at     DATETIME NULL,
+  created_by  VARCHAR(64) NULL,
+  created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (token_id) REFERENCES tokens(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mobile_credentials (
+  token_id    INT UNSIGNED NOT NULL PRIMARY KEY,
+  public_key  VARBINARY(65) NOT NULL,
+  wiegand     INT UNSIGNED NOT NULL,
+  device_name VARCHAR(64) NULL,
+  not_after   DATETIME NOT NULL,
+  enrolled_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (token_id) REFERENCES tokens(id) ON DELETE CASCADE
+);
+
+-- ─────────────────────────────────────────────
 -- Card groups (many-to-many: a card can belong to several access groups)
 -- ─────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS card_groups (

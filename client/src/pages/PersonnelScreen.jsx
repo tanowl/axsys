@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { siteToday } from '../lib/siteTime.js';
-import { persons as personsApi, departments as deptsApi, groups as groupsApi, schedules as schedApi } from '../api.js';
+import { persons as personsApi, departments as deptsApi, groups as groupsApi, schedules as schedApi, mobile as mobileApi } from '../api.js';
 import { useApi, useMutation } from '../hooks/useApi.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import {
@@ -65,12 +65,13 @@ function GroupTransfer({ groups = [], value = [], onAdd, onRemove }) {
 }
 
 /* ── Token / Card Modal ──────────────────────────────────────── */
-// Cards are managed uniformly — there is no token-type differentiation.
+// Cards are managed uniformly. The one exception is a phone (type 'mobile'): its number comes
+// from the phone range and the phone is set up afterwards from the card list (PhoneSetupModal).
 function TokenModal({ token, personId, onClose, onSaved }) {
   const blank = { type:'card', number:'', facility_code:'', label:'', status:'active', pin:'', schedule_override_id:'',
     issued_date: siteToday(), expiry_date:'' };
   const [f, setF] = useState(token ? {
-    type:'card', number: token.number, facility_code: token.facility_code || '',
+    type: token.type || 'card', number: token.number, facility_code: token.facility_code || '',
     label: token.label || '', status: token.status,
     pin: token.pin != null ? String(token.pin) : '',
     schedule_override_id: token.schedule_override_id ? String(token.schedule_override_id) : '',
@@ -82,6 +83,20 @@ function TokenModal({ token, personId, onClose, onSaved }) {
   const { data: allGroups = [] } = useApi(() => groupsApi.list(), []);
   const { data: allScheds = [] } = useApi(() => schedApi.list(), []);
   const upd = k => e => setF({ ...f, [k]: e.target.value });
+  const [kindError, setKindError] = useState(null);
+
+  // Switching a new card to Phone fills in the next free phone number.
+  const setKind = async kind => {
+    setKindError(null);
+    if (kind !== 'mobile') { setF(p => ({ ...p, type: kind })); return; }
+    setF(p => ({ ...p, type: 'mobile', label: p.label || 'Phone' }));
+    try {
+      const n = await mobileApi.nextNumber();
+      setF(p => (p.type === 'mobile' && !p.number ? { ...p, number: n.number, facility_code: n.facility_code } : p));
+    } catch (err) {
+      setKindError(err.message);
+    }
+  };
 
   const handleSave = async () => {
     await save(async () => {
@@ -99,8 +114,17 @@ function TokenModal({ token, personId, onClose, onSaved }) {
   };
 
   return (
-    <Modal title={token?.id ? 'Edit Card' : 'Add Card'} onClose={onClose}>
-      <ErrorBanner error={error}/>
+    <Modal title={token?.id ? (f.type === 'mobile' ? 'Edit Phone' : 'Edit Card') : 'Add Card'} onClose={onClose}>
+      <ErrorBanner error={error || kindError}/>
+      {!token?.id && (
+        <div className="field"><label htmlFor="card-kind">Kind</label>
+          <select id="card-kind" name="type" value={f.type === 'mobile' ? 'mobile' : 'card'} onChange={e => setKind(e.target.value)}>
+            <option value="card">Card or fob</option>
+            <option value="mobile">Phone (Bluetooth door reader)</option>
+          </select>
+          {f.type === 'mobile' && <div style={{ fontSize:12, color:'var(--slate-400)', marginTop:2 }}>The phone gets this number like a card. After saving, use the <i className="ti ti-qrcode"/> button on the card to set up the phone.</div>}
+        </div>
+      )}
       <div className="field"><label htmlFor="card-label">Label</label><input id="card-label" name="label" value={f.label} onChange={upd('label')} placeholder="e.g. Access Card – Primary"/></div>
       <div className="grid2">
         <div className="field"><label htmlFor="card-facility-code">Facility Code</label><input id="card-facility-code" name="facility_code" value={f.facility_code} onChange={upd('facility_code')} placeholder="e.g. 12"/></div>
@@ -145,6 +169,60 @@ function TokenModal({ token, personId, onClose, onSaved }) {
         <button className="primary" onClick={handleSave} disabled={loading || !f.number}>
           {loading ? 'Saving…' : 'Save Card'}
         </button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ── Phone setup (QR code for the phone page) ────────────────── */
+function PhoneSetupModal({ token, onClose }) {
+  const { data: st, loading, error, refetch } = useApi(() => mobileApi.token(token.id), [token.id]);
+  const [make, { loading: making, error: makeError }] = useMutation();
+  const [code, setCode] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  const makeCode = async () => {
+    const base = `${window.location.origin}${import.meta.env.BASE_URL}`;
+    try { setCode(await make(() => mobileApi.enrolCode(token.id, base))); } catch (_) { /* shown in the banner */ }
+    refetch();
+  };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(code.url); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch (_) {}
+  };
+  const when = d => (d ? new Date(d).toLocaleString() : '');
+
+  return (
+    <Modal title={`Set up phone — ${token.label || 'Phone'}`} onClose={onClose}>
+      <ErrorBanner error={error || makeError}/>
+      {loading && <LoadingSpinner/>}
+      {st && !st.enabled && (
+        <p>Phone setup is not switched on for this server. An administrator needs to set <code>MOBILE_ISSUER_KEY</code> (see docs/BLE-PILOT.md).</p>
+      )}
+      {st && st.enabled && (<>
+        <p style={{ marginTop:0 }}>Card number <b style={{ fontFamily:'DM Mono' }}>{st.card || token.number}</b>.{' '}
+          {st.enrolled
+            ? <>Set up on <b>{st.device_name || 'a phone'}</b> on {when(st.enrolled_at)}, valid until {when(st.not_after)}.</>
+            : 'No phone set up yet.'}
+        </p>
+        {!code && !st.enrolled && (
+          <p>Make a one-time setup code, then scan it with the phone (Chrome on Android). The code works once{st.code_pending_until ? `; the last one is valid until ${when(st.code_pending_until)}` : ''}.</p>
+        )}
+        {st.enrolled && !code && (
+          <div style={{ fontSize:13, color:'var(--slate-400)' }}>To move this to a different phone, give the card a new number first (Replace card), so the old phone stops working at the doors.</div>
+        )}
+        {code && (
+          <div style={{ textAlign:'center' }}>
+            <img src={code.qr} alt="Setup QR code" width={240} height={240} style={{ imageRendering:'pixelated', background:'#fff', padding:6, borderRadius:8 }}/>
+            <div style={{ fontSize:13, color:'var(--slate-400)', margin:'6px 0' }}>Scan with the phone's camera. Valid for {code.minutes} minutes, once.</div>
+            <button className="xs" onClick={copy}><i className="ti ti-copy"/> {copied ? 'Copied' : 'Copy link'}</button>
+          </div>
+        )}
+      </>)}
+      <div className="modal-actions">
+        <button onClick={onClose}>Close</button>
+        {st && st.enabled && !st.enrolled && (
+          <button className="primary" onClick={makeCode} disabled={making}>{making ? 'Making…' : code ? 'Make a new code' : 'Make setup code'}</button>
+        )}
       </div>
     </Modal>
   );
@@ -281,8 +359,8 @@ function PersonModal({ person, onClose, onSaved, onChanged, openCard }) {
       {f.tokens.length === 0 && <div style={{ color:'var(--slate-400)', fontSize:13.5, paddingBottom:4 }}>No cards assigned.</div>}
       {f.tokens.map((t, i) => (
         <div key={t.id || i} style={{ display:'flex', alignItems:'center', gap:10, marginBottom:6, padding:'8px 12px', background:'var(--surface2)', borderRadius:8, border:'1px solid var(--border)' }}>
-          <div className="token-icon" style={{ width:26, height:26, background:'var(--indigo-light)' }}><i className="ti ti-credit-card" style={{ color:'var(--indigo)', fontSize:14 }}/></div>
-          <span style={{ flex:1, fontSize:13.5 }}>{t.label || 'Card'}</span>
+          <div className="token-icon" style={{ width:26, height:26, background:'var(--indigo-light)' }}><i className={`ti ${t.type === 'mobile' ? 'ti-device-mobile' : 'ti-credit-card'}`} style={{ color:'var(--indigo)', fontSize:14 }}/></div>
+          <span style={{ flex:1, fontSize:13.5 }}>{t.label || (t.type === 'mobile' ? 'Phone' : 'Card')}</span>
           {(t.groups && t.groups.length > 0)
             ? <span className="badge b-indigo" style={{ fontSize:12 }}>{t.groups.length} group{t.groups.length !== 1 ? 's' : ''}</span>
             : <span className="badge b-slate" style={{ fontSize:12 }}>No group</span>
@@ -293,6 +371,7 @@ function PersonModal({ person, onClose, onSaved, onChanged, openCard }) {
             ? <button className="ghost xs" onClick={() => setF({ ...f, tokens: f.tokens.filter((_,j) => j!==i) })}>×</button>
             : (
               <div style={{ display:'flex', gap:4 }}>
+                {t.type === 'mobile' && <button className="ghost xs" title="Set up phone" onClick={() => setTokenModal({ mode:'phone', token:t })}><i className="ti ti-qrcode"/></button>}
                 <button className="ghost xs" title="Edit card" onClick={() => setTokenModal({ mode:'edit', token:t })}><i className="ti ti-edit"/></button>
                 <button className="ghost xs" style={{ color:'var(--rose)' }} title="Delete card" disabled={deletingCard} onClick={() => handleDeleteCard(t.id)}><i className="ti ti-trash"/></button>
               </div>
@@ -318,6 +397,10 @@ function PersonModal({ person, onClose, onSaved, onChanged, openCard }) {
         </Modal>
       )}
       {/* API-connected card modal for existing persons: add (null) or edit (existing) */}
+      {tokenModal?.mode === 'phone' && person?.id && (
+        <PhoneSetupModal token={tokenModal.token} onClose={() => setTokenModal(null)}/>
+      )}
+
       {(tokenModal?.mode === 'add' || tokenModal?.mode === 'edit') && person?.id && (
         <TokenModal
           token={tokenModal.token || null}

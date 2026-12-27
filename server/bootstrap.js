@@ -92,6 +92,26 @@ async function applyMigrations() {
     uid VARCHAR(32) NOT NULL PRIMARY KEY,
     groups_json TEXT, rules_json TEXT,
     saved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+  // Phone credentials for the BLE door reader (routes/mobile.js).
+  await pool.query(`CREATE TABLE IF NOT EXISTS mobile_enrol_codes (
+    id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    token_id    INT UNSIGNED NOT NULL,
+    code_hash   CHAR(64) NOT NULL UNIQUE,
+    expires_at  DATETIME NOT NULL,
+    used_at     DATETIME NULL,
+    created_by  VARCHAR(64) NULL,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (token_id) REFERENCES tokens(id) ON DELETE CASCADE
+  )`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS mobile_credentials (
+    token_id    INT UNSIGNED NOT NULL PRIMARY KEY,
+    public_key  VARBINARY(65) NOT NULL,
+    wiegand     INT UNSIGNED NOT NULL,
+    device_name VARCHAR(64) NULL,
+    not_after   DATETIME NOT NULL,
+    enrolled_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (token_id) REFERENCES tokens(id) ON DELETE CASCADE
+  )`);
   const rows = await pool.query(
     `SELECT column_name FROM information_schema.columns
      WHERE table_schema = DATABASE() AND table_name = 'sys_users'`

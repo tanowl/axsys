@@ -263,4 +263,13 @@ export const settings = {
 };
 
 // ── Health ────────────────────────────────────────────────────
+// ── Phone credentials (BLE door reader, docs/BLE-READER.md) ───
+export const mobile = {
+  config:     ()               => get('/mobile/config'),
+  nextNumber: ()               => get('/mobile/next-number'),
+  token:      (tid)            => get(`/mobile/tokens/${tid}`),
+  // base_url: where this app is open, so the QR code points at the same address
+  enrolCode:  (tid, base_url)  => post(`/mobile/tokens/${tid}/enrol-code`, { base_url }),
+};
+
 export const health = () => get('/health');
