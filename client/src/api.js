@@ -43,7 +43,7 @@ async function request(method, path, body) {
   }
 
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
   // Changing your own password or two-step login signs out your other devices and
   // hands this browser a fresh token.
   if (data && data.session_token) setToken(data.session_token);
@@ -200,7 +200,8 @@ export const groups = {
   update:        (id, data)    => put(`/groups/${id}`, data),
   delete:        (id)          => del(`/groups/${id}`),
   forPerson:     (personId)    => get(`/groups/person/${personId}`),
-  addPerson:     (id, personId)=> post(`/groups/${id}/persons`, { person_id: personId }),
+  members:       (id)          => get(`/groups/${id}/persons`),
+  addPersons:    (id, personIds)=> post(`/groups/${id}/persons`, { person_ids: personIds }),
   removePerson:  (id, personId)=> del(`/groups/${id}/persons/${personId}`),
 };
 

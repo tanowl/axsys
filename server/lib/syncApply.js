@@ -281,4 +281,4 @@ async function runRequested(reason, attempt, onlyIds = null) {
   }
 }
 
-module.exports = { planChanges, loadTzMap, learnMap, preview, applyDevice, autoApplyIfEnabled, requestSync, runRequested };
+module.exports = { planChanges, loadTzMap, learnMap, preview, applyDevice, autoApplyIfEnabled, requestSync, runRequested, maxAuto };

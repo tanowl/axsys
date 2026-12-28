@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { groups as groupsApi, schedules as schedApi, doors as doorApi } from '../api.js';
+import React, { useState, useEffect } from 'react';
+import { groups as groupsApi, schedules as schedApi, doors as doorApi, persons as personsApi } from '../api.js';
 import { useApi, useMutation } from '../hooks/useApi.js';
 import { useTableTools } from '../components/TableTools.jsx';
 import { Modal, LoadingSpinner, ErrorBanner, ConnectionStatus } from '../components/shared.jsx';
@@ -117,8 +117,147 @@ function DualListbox({ allDoors, selectedIds, onChange }) {
   );
 }
 
+/* ── Members ─────────────────────────────────────────────────── */
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const nameOf = p => `${p.first_name || ''} ${p.last_name || ''}`.trim();
+
+// Changes here are saved straight away, unlike the Details tab. Groups sit on cards: adding a
+// person puts the group on all their active cards, removing takes it off every card they have.
+function BoardNotice({ boards }) {
+  if (!boards || !(boards.needs_approval.length || boards.sync_off.length)) return null;
+  return (
+    <div style={{ marginTop:6, padding:'8px 12px', borderRadius:6, background:'#fef3c7', color:'#92400e' }}>
+      <i className="ti ti-alert-triangle" style={{ marginRight:6 }}/>
+      <b>The doors may not be updated yet.</b>{' '}
+      {boards.needs_approval.length > 0 && <>This changed {boards.cards_changed} cards, over the limit of {boards.limit} for automatic updates on {boards.needs_approval.join(', ')}. </>}
+      {boards.sync_off.length > 0 && <>Automatic sync is off for {boards.sync_off.join(', ')}. </>}
+      An admin needs to go to <b>System → Devices &amp; Doors</b>, open <b>Board sync</b> on each board that shows changes, and press <b>Apply changes now</b>.
+    </div>
+  );
+}
+
+function MembersTab({ group, onCount, onChanged }) {
+  const { data: members = [], loading, error, refetch } = useApi(() => groupsApi.members(group.id), [group.id]);
+  const { data: people = [], error: peopleError } = useApi(() => personsApi.list(), []);
+  const [change, { loading: busy, error: changeError }] = useMutation();
+  const [search, setSearch] = useState('');
+  const [picked, setPicked] = useState([]);
+  const [result, setResult] = useState(null);
+
+  useEffect(() => { if (!loading && !error) onCount(members.length); }, [members, loading, error]); // eslint-disable-line
+
+  const memberById = new Map(members.map(m => [m.id, m]));
+  // On all their active cards already: nothing to add.
+  const complete = p => { const m = memberById.get(p.id); return !!m && m.active_cards > 0 && m.active_cards >= m.person_active_cards; };
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = words.length
+    ? people.filter(p => !complete(p) && words.every(w => `${nameOf(p)} ${p.uid}`.toLowerCase().includes(w)))
+    : [];
+  const pickedSet = new Set(picked);
+  const allPicked = matches.length > 0 && matches.every(p => pickedSet.has(p.id));
+  const toggle = id => setPicked(l => (l.includes(id) ? l.filter(x => x !== id) : [...l, id]));
+  const toggleAll = () => setPicked(l => (allPicked
+    ? l.filter(id => !matches.some(p => p.id === id))
+    : [...new Set([...l, ...matches.map(p => p.id)])]));
+
+  const run = async fn => {
+    setResult(null);
+    try { setResult(await change(fn)); } catch (_) { /* shown in the banner */ }
+    await refetch({ quiet: true });
+    onChanged();
+  };
+  const add = () => run(async () => {
+    const r = await groupsApi.addPersons(group.id, picked);
+    setPicked([]); setSearch('');
+    const notes = [];
+    if (r.added.length) notes.push(`Added ${plural(r.added.length, 'person', 'people')}.`);
+    if (r.already.length) notes.push(`${plural(r.already.length, 'person was', 'people were')} already in the group.`);
+    if (r.not_found.length) notes.push(`${plural(r.not_found.length, 'person', 'people')} no longer in AXSYS.`);
+    return { text: notes.join(' '), noCard: r.no_active_card, boards: r.boards };
+  });
+  const remove = m => {
+    if (!window.confirm(`Remove ${nameOf(m)} from ${group.name}? The group comes off ${m.cards === 1 ? 'their card' : `all ${m.cards} of their cards`}.`)) return;
+    run(async () => { const r = await groupsApi.removePerson(group.id, m.id); return { text: `Removed ${nameOf(m)}.`, noCard: [], boards: r.boards }; });
+  };
+
+  const box = { border:'1px solid var(--border2)', borderRadius:6, overflowY:'auto', background:'var(--surface)' };
+  const row = { display:'flex', alignItems:'center', gap:10, padding:'6px 12px', borderBottom:'1px solid var(--border)', fontSize:13.5 };
+  const uid = { fontFamily:'DM Mono', fontSize:12, color:'var(--slate-400)' };
+
+  return (
+    <div>
+      <ErrorBanner error={error || peopleError || changeError}/>
+      <div className="field">
+        <label htmlFor="member-search">Add people</label>
+        <input id="member-search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Type a name or Person ID…" autoComplete="off"/>
+      </div>
+      {words.length > 0 && (
+        <div style={{ ...box, maxHeight:190, marginBottom:8 }}>
+          {matches.length > 1 && (
+            <label style={{ ...row, cursor:'pointer', fontWeight:600, margin:0 }}>
+              <input type="checkbox" checked={allPicked} onChange={toggleAll} style={{ width:'auto' }}/>Select all {matches.length}
+            </label>
+          )}
+          {matches.map(p => {
+            const m = memberById.get(p.id);
+            const active = (p.tokens || []).filter(t => t.status === 'active').length;
+            return (
+              <label key={p.id} style={{ ...row, cursor:'pointer', margin:0, fontWeight:400 }}>
+                <input type="checkbox" checked={pickedSet.has(p.id)} onChange={() => toggle(p.id)} style={{ width:'auto' }}/>
+                <span style={{ flex:1 }}>{nameOf(p)} <span style={uid}>{p.uid}</span></span>
+                <span style={{ fontSize:12, color:'var(--slate-400)' }}>
+                  {active === 0 ? 'No active card' : m ? `On ${m.active_cards} of ${plural(active, 'active card')}` : plural(active, 'active card')}
+                </span>
+              </label>
+            );
+          })}
+          {matches.length === 0 && <div style={{ padding:12, textAlign:'center', color:'var(--slate-400)', fontSize:13 }}>No one to add matches “{search}”</div>}
+        </div>
+      )}
+      {picked.length > 0 && (
+        <div style={{ display:'flex', gap:8, alignItems:'center', marginBottom:8 }}>
+          <button className="primary sm" onClick={add} disabled={busy}>{busy ? 'Adding…' : `Add ${plural(picked.length, 'person', 'people')}`}</button>
+          <button className="ghost sm" onClick={() => setPicked([])} disabled={busy}>Clear selection</button>
+          <span style={{ fontSize:12, color:'var(--slate-400)' }}>The group goes on all of their active cards.</span>
+        </div>
+      )}
+      {result && (
+        <div role="status" style={{ fontSize:13, marginBottom:8 }}>
+          {result.text}
+          {result.noCard.length > 0 && (
+            <div style={{ color:'var(--rose)' }}>Not added, no active card: {result.noCard.map(p => `${p.name} (${p.uid})`).join(', ')}</div>
+          )}
+          <BoardNotice boards={result.boards}/>
+        </div>
+      )}
+
+      <div style={{ fontWeight:600, fontSize:13.5, margin:'12px 0 6px' }}>In this group ({members.length})</div>
+      {loading ? <LoadingSpinner/> : (
+        <div style={{ ...box, maxHeight:260 }}>
+          {members.map(m => (
+            <div key={m.id} style={row}>
+              <span style={{ flex:1 }}>{nameOf(m)} <span style={uid}>{m.uid}</span></span>
+              <span style={{ fontSize:12, color:'var(--slate-400)' }}>
+                {m.active_cards > 0 ? `${m.active_cards} of ${plural(m.person_active_cards, 'active card')}` : ''}
+                {m.cards > m.active_cards ? `${m.active_cards > 0 ? ' + ' : ''}${m.cards - m.active_cards} not active` : ''}
+              </span>
+              <button className="ghost xs" title={`Remove ${nameOf(m)}`} aria-label={`Remove ${nameOf(m)}`} onClick={() => remove(m)} disabled={busy}>×</button>
+            </div>
+          ))}
+          {members.length === 0 && <div style={{ padding:16, textAlign:'center', color:'var(--slate-400)', fontSize:13 }}>No one is in this group yet</div>}
+        </div>
+      )}
+      <div style={{ fontSize:12, color:'var(--slate-400)', marginTop:6 }}>
+        Member changes are saved straight away. Doors follow shortly; you'll be told here if a board needs approval first.
+      </div>
+    </div>
+  );
+}
+
 /* ── Group Modal ─────────────────────────────────────────────── */
-function GroupModal({ group, onClose, onSaved, allDoors, schedules }) {
+function GroupModal({ group, onClose, onSaved, onMembersChanged, allDoors, schedules }) {
+  const [tab, setTab] = useState('details');
+  const [memberCount, setMemberCount] = useState(group?.person_count ?? 0);
   const [f, setF] = useState({
     name:        group?.name        || '',
     description: group?.description || '',
@@ -146,6 +285,14 @@ function GroupModal({ group, onClose, onSaved, allDoors, schedules }) {
   return (
     <Modal title={group ? `Edit — ${group.name}` : 'New Access Group'} onClose={onClose} wide>
       <ErrorBanner error={error}/>
+      {group && (
+        <div className="tab-row">
+          <button className={`tab${tab === 'details' ? ' active' : ''}`} onClick={() => setTab('details')}>Details &amp; doors</button>
+          <button className={`tab${tab === 'members' ? ' active' : ''}`} onClick={() => setTab('members')}>Members ({memberCount})</button>
+        </div>
+      )}
+      {tab === 'members' && <MembersTab group={group} onCount={setMemberCount} onChanged={onMembersChanged}/>}
+      <div style={{ display: tab === 'details' ? 'block' : 'none' }}>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginBottom: 14 }}>
         <div className="field">
           <label htmlFor="group-name">Group Name</label>
@@ -184,9 +331,10 @@ function GroupModal({ group, onClose, onSaved, allDoors, schedules }) {
         selectedIds={f.door_ids}
         onChange={door_ids => setF({ ...f, door_ids })}
       />
+      </div>
 
       <div className="modal-actions">
-        <button onClick={onClose}>Cancel</button>
+        <button onClick={onClose}>{tab === 'members' ? 'Close' : 'Cancel'}</button>
         <button className="primary" onClick={handleSave} disabled={loading || !f.name}>
           {loading ? 'Saving…' : 'Save Group'}
         </button>
@@ -257,16 +405,15 @@ export default function GroupsScreen() {
   const [del, { loading: deleting }] = useMutation();
   const [deleteError, setDeleteError] = useState('');
 
-  const handleDelete = async id => {
+  const handleDelete = async g => {
     setDeleteError('');
-    if (!window.confirm('Delete this group? Members will lose access.')) return;
+    if (!window.confirm(`Delete ${g.name}?`)) return;
     try {
-      await del(() => groupsApi.delete(id));
+      await del(() => groupsApi.delete(g.id));
       refetch();
     } catch (err) {
-      setDeleteError(err.message.includes('foreign key')
-        ? 'Cannot delete — remove all members first.'
-        : err.message);
+      setDeleteError(err.message);
+      if (err.status === 409) refetch({ quiet: true });   // it has members: show the current count
     }
   };
 
@@ -311,7 +458,7 @@ export default function GroupsScreen() {
       )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {tt.rows.map(g => (
-          <GroupRow key={g.id} g={g} onEdit={() => setModal(g)} onDelete={() => handleDelete(g.id)} deleting={deleting}/>
+          <GroupRow key={g.id} g={g} onEdit={() => setModal(g)} onDelete={() => handleDelete(g)} deleting={deleting}/>
         ))}
       </div>
 
@@ -321,6 +468,7 @@ export default function GroupsScreen() {
           allDoors={doors}
           schedules={schedules}
           onClose={() => setModal(null)}
+          onMembersChanged={() => refetch({ quiet: true })}
           onSaved={() => { setModal(null); refetch(); }}
         />
       )}
