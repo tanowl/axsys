@@ -63,7 +63,7 @@ export const HELP = {
         'Export downloads the AXSYS CSV. Export (ZK) downloads one row per card with its Personnel ID for re-import into ZK Access.',
       ] },
       { h: 'Clear personnel (admins)', items: [
-        'Removes all people and their cards from AXSYS but keeps groups, doors, schedules, departments and settings. Each person\'s groups and door rules are remembered by Person ID and re-applied when the same ID is imported or added again.',
+        'Removes all people and their cards from AXSYS but keeps groups, doors, schedules, departments and settings. The groups on each card and each person\'s door rules are remembered by Person ID and re-applied when the same ID is imported or added again. Groups go back only onto a card with the same number.',
         'Step 1 downloads a backup export; Step 2 requires typing the confirmation word. Nothing is sent to the boards, and past events stay but are no longer linked to a person.',
         'This cannot be undone — always keep the downloaded export.',
       ] },
@@ -78,7 +78,7 @@ export const HELP = {
     intro: 'A group is a set of doors plus one schedule. Cards get their door access by being placed in groups, so access is changed by changing group membership instead of managing door rules person by person.',
     sections: [
       { h: 'The list', items: [
-        'Each group is one row: its name and description, how many doors and members it has, its schedule (or "Always" when no schedule is set), and up to three door chips with "+N more".',
+        'Each group is one row: its name and description, how many doors it has, how many members (people with an active card in the group), its schedule (or "Always" when no schedule is set), and up to three door chips with "+N more".',
         'Type in "Filter groups…" to search by name or description. The Name / Doors / Schedule buttons sort the list — click the active one again to reverse, then to clear. "Clear filters and sort" resets both.',
         '"+ New Group" opens the group editor; the bin button deletes the group.',
       ] },
@@ -89,9 +89,14 @@ export const HELP = {
         'A group with no doors grants nothing, even if cards are assigned to it.',
         'Save Group stores the change in AXSYS. Whether it is written to the door controllers straight away depends on Board sync (see Devices & Doors).',
       ] },
+      { h: 'Members', items: [
+        'Edit a group and open the Members tab to see who is in it and how many of their active cards carry the group.',
+        'To add people, type part of a name or Person ID, tick one or more people and press Add. The group goes on all of their active cards. Anyone without an active card is listed as not added.',
+        '× removes a person: the group comes off all of their cards. To change just one card, edit that card under Personnel.',
+        'Member changes are saved straight away; Save Group is only for the Details tab. A large change (more than 25 cards on a board), or a board with automatic sync off, waits for an admin: a message tells you, and they press "Apply changes now" in Board sync (see Devices & Doors).',
+      ] },
       { h: 'Deleting a group', items: [
-        'Deleting asks to confirm — "Members will lose access."',
-        'A group that still has members cannot be deleted. Remove those cards from the group first, then delete it.',
+        'A group cannot be deleted while any card is in it, including cards that are not active. The message says how many people and cards that is. Remove them on the Members tab first, then delete it.',
       ] },
       { h: 'Good to know', items: [
         'Access comes only from the groups on a card, not from the person. A card with no group opens nothing.',

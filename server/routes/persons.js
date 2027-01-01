@@ -4,6 +4,7 @@ const { query, execute, transaction } = require('../db');
 const { requireAuth, requireAdmin }   = require('../middleware/auth');
 const { audit }                       = require('../middleware/audit');
 const { CONFIRM_WORD, buildSnapshots, restoreAccess, doorCounts } = require('../lib/personAccess');
+const { MEMBERSHIP, replaceTokenGroups } = require('../lib/cardGroups');
 const { validityWindow }              = require('../lib/zkTime');
 const {
   validateTokenNumber, checkDuplicatePolicy, isFullTimeSchedule,
@@ -524,11 +525,6 @@ router.post('/import', requireAuth, async (req, res) => {
         personId = Number(r.insertId);
         report.created++;
       }
-      try {
-        const rs = await restoreAccess({ query }, personId, p.uid);
-        if (rs.groups || rs.rules) { report.accessRestored = (report.accessRestored || 0) + 1; }
-      } catch (e) { console.error('[Persons] restore access:', e.message); }
-
       // Access rules: when the row lists doors, replace the person's rules.
       if (doorIds.length) {
         await execute('DELETE FROM access_rules WHERE person_id = ?', [personId]);
@@ -588,6 +584,11 @@ router.post('/import', requireAuth, async (req, res) => {
           bg(pushCard(personId, Number(r.insertId), t.number), `push ${t.number}`);
         }
       }
+      // After the cards, because remembered groups go back onto them by card number.
+      try {
+        const rs = await restoreAccess({ query }, personId, p.uid, { withRules: !doorIds.length });
+        if (rs.groups || rs.rules) { report.accessRestored = (report.accessRestored || 0) + 1; }
+      } catch (e) { console.error('[Persons] restore access:', e.message); }
     }
 
     await audit(req, 'Imported personnel',
@@ -615,7 +616,8 @@ router.post('/clear', requireAuth, requireAdmin, async (req, res) => {
   try {
     const out = await transaction(async conn => {
       const persons = await conn.query('SELECT id, uid FROM persons');
-      const groups  = await conn.query('SELECT person_id, group_id FROM person_groups');
+      const groups  = await conn.query(
+        `SELECT t.person_id, t.number AS card, m.group_id FROM ${MEMBERSHIP} m JOIN tokens t ON t.id = m.token_id ORDER BY t.id, m.group_id`);
       const rules   = await conn.query('SELECT person_id, door_id, schedule_id, access_level FROM access_rules WHERE person_id IS NOT NULL');
       const snaps = buildSnapshots(persons, groups, rules);
       for (const s of snaps) {
@@ -681,19 +683,6 @@ async function validateTokenForSave(type, number, excludeTokenId) {
   if (rangeError) return rangeError;
   const duplicateError = await checkDuplicatePolicy(type, number, excludeTokenId);
   return duplicateError;
-}
-
-// Replace the set of access groups attached to a token (card_groups join table).
-// Accepts an array of group ids; a token can belong to any combination of groups.
-async function replaceTokenGroups(conn, tokenId, groupIds) {
-  await conn.query('DELETE FROM card_groups WHERE token_id = ?', [tokenId]);
-  for (const gid of groupIds || []) {
-    if (!gid) continue;
-    await conn.query('INSERT IGNORE INTO card_groups (token_id, group_id) VALUES (?,?)', [tokenId, gid]);
-  }
-  // Keep the legacy single group_id in sync with the first assigned group so
-  // existing consumers that read tokens.group_id keep working.
-  await conn.query('UPDATE tokens SET group_id = ? WHERE id = ?', [(groupIds && groupIds[0]) || null, tokenId]);
 }
 
 // ── POST /api/persons ─────────────────────────────────────────
@@ -833,6 +822,7 @@ router.delete('/:id', requireAuth, requireAdmin, async (req, res) => {
     await execute('DELETE FROM persons WHERE id = ?', [req.params.id]);
     await audit(req, 'Deleted person', `${p.first_name} ${p.last_name} (${p.uid})`);
     res.json({ ok: true });
+    require('../lib/syncApply').requestSync('person deleted');   // their cards come off the boards
   } catch (err) {
     console.error('[Persons] DELETE /:id:', err);
     res.status(500).json({ error: 'Database error' });
@@ -897,6 +887,10 @@ router.put('/:id/tokens/:tid', requireAuth, async (req, res) => {
     // Board pin (ZK id) never changes after the card is created.
     const newPin = prev.pin;
 
+    const groupSet = ids => [...new Set((ids || []).filter(Boolean).map(Number))].sort((a, b) => a - b).join();
+    const groupsChanged = !!group_ids && groupSet(group_ids) !==
+      groupSet((await query('SELECT group_id FROM card_groups WHERE token_id=?', [req.params.tid])).map(r => r.group_id));
+
     await transaction(async conn => {
       await conn.query(
         `UPDATE tokens SET type=?, label=?, number=?, facility_code=?, status=?, issued_date=?, expiry_date=?, pin_password=?, pin=?, schedule_override_id=?,
@@ -908,7 +902,7 @@ router.put('/:id/tokens/:tid', requireAuth, async (req, res) => {
     });
     await audit(req, 'Edited token', `Token id:${req.params.tid}`);
     res.json({ ok: true });
-    if (String(prev.schedule_override_id || '') !== String(override || '')) require('../lib/syncApply').requestSync('card changed');
+    if (groupsChanged || String(prev.schedule_override_id || '') !== String(override || '')) require('../lib/syncApply').requestSync('card changed');
 
     // Keep the boards' whitelist in step with the change.
     const newStatus = status || prev.status;

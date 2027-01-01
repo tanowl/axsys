@@ -329,11 +329,11 @@ test('buildSnapshots keys access by uid and skips people with none', () => {
   const { buildSnapshots } = require('../lib/personAccess');
   const s = buildSnapshots(
     [{ id: 1, uid: '1WR-001' }, { id: 2, uid: '1WR-002' }, { id: 3, uid: '' }],
-    [{ person_id: 1, group_id: 5 }],
+    [{ person_id: 1, card: '1117177', group_id: 5 }],
     [{ person_id: 1, door_id: 2, schedule_id: 1, access_level: 'L' }, { person_id: 3, door_id: 1, schedule_id: 1, access_level: 'L' }]
   );
   assert.equal(s.length, 1);
-  assert.deepEqual(s[0], { uid: '1WR-001', groups: [5], rules: [{ door_id: 2, schedule_id: 1, access_level: 'L' }] });
+  assert.deepEqual(s[0], { uid: '1WR-001', groups: [{ card: '1117177', group_id: 5 }], rules: [{ door_id: 2, schedule_id: 1, access_level: 'L' }] });
 });
 
 test('parseCSV skips the one-cell title line of a ZKBio export', () => {
