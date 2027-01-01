@@ -197,10 +197,13 @@ CREATE TABLE IF NOT EXISTS tokens (
 -- ─────────────────────────────────────────────
 -- One-time enrolment codes (only the SHA-256 is kept) and the phone enrolled for
 -- each `mobile` token. `wiegand` is the card number the certificate was signed
--- for: after Replace card the old phone's row no longer counts as enrolled.
+-- for: after the card gets a new number the old phone's row no longer counts as enrolled.
+-- `mobile_numbers` keeps every number a certificate was ever signed for, so none is used
+-- again (lib/mobileNumbers). No foreign key: it must outlive the card and the person.
 CREATE TABLE IF NOT EXISTS mobile_enrol_codes (
   id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   token_id    INT UNSIGNED NOT NULL,
+  wiegand     INT UNSIGNED NULL,          -- the card number it was made for
   code_hash   CHAR(64) NOT NULL UNIQUE,
   expires_at  DATETIME NOT NULL,
   used_at     DATETIME NULL,
@@ -217,6 +220,12 @@ CREATE TABLE IF NOT EXISTS mobile_credentials (
   not_after   DATETIME NOT NULL,
   enrolled_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (token_id) REFERENCES tokens(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mobile_numbers (
+  wiegand     INT UNSIGNED NOT NULL PRIMARY KEY,
+  token_id    INT UNSIGNED NULL,
+  issued_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- ─────────────────────────────────────────────

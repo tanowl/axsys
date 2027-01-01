@@ -113,14 +113,17 @@ function cardLabel(n) {
   return `${n >> 16}:${String(n & 0xFFFF).padStart(5, '0')}`;
 }
 
-// First free number in the phone facility (card 1 upward; 0 is left out). `used` holds
-// every token number as a string. Returns null when the facility is full.
-function nextPhoneNumber(used, facility) {
-  for (let card = 1; card <= 0xFFFF; card++) {
+// A random free number in the phone facility: with numbers in a row, the next resident's could be
+// guessed and written to a blank card. `used` is a Set of numbers. Cards below 1000 are left for
+// numbers typed by hand (bench phones). Returns null when the facility is full.
+const FIRST_CARD = 1000;
+function pickPhoneNumber(used, facility) {
+  const free = [];
+  for (let card = FIRST_CARD; card <= 0xFFFF; card++) {
     const n = (facility << 16) | card;
-    if (!used.has(String(n))) return n;
+    if (!used.has(n)) free.push(n);
   }
-  return null;
+  return free.length ? free[crypto.randomInt(free.length)] : null;
 }
 
 // Certificate end: `days` from now, but never past the card's own expiry date (end of that day, UTC).
@@ -133,6 +136,23 @@ function certNotAfter(expiryDate, nowMs, days) {
     if (Number.isFinite(t)) end = Math.min(end, Math.floor(t / 1000));
   }
   return end;
+}
+
+// ── Renewal ─────────────────────────────────────────────────────────────────
+// The phone signs this with its own key: sha256("AXSYS-RENEW-v1" || certificate). No timestamp:
+// a copied request only gets a pass for the same phone's key, which is no use without that phone.
+const RENEW_DOMAIN = Buffer.from('AXSYS-RENEW-v1');
+
+// The parsed certificate when it is one of ours and the sender holds its key, else null.
+function checkRenewal({ issuerKey, siteId, cert, signature }) {
+  try {
+    const c = parseCert(cert);
+    if (c.ver !== VERSION || c.siteId !== siteId || signature.length !== 64) return null;
+    if (!verifyRaw(crypto.createPublicKey(issuerKey), c.body, c.sig)) return null;
+    return verifyRaw(phoneKeyFromRaw(c.phonePub), Buffer.concat([RENEW_DOMAIN, cert]), signature) ? c : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 // ── Enrolment codes ─────────────────────────────────────────────────────────
@@ -174,7 +194,7 @@ function config(env = process.env) {
     siteId: intEnv(env, 'MOBILE_SITE_ID', 1, 0, 0xFFFF),
     facility: intEnv(env, 'MOBILE_FACILITY', 250, 0, 255),
     certDays: intEnv(env, 'MOBILE_CERT_DAYS', 365, 1, 3650),
-    codeMinutes: intEnv(env, 'MOBILE_ENROL_MINUTES', 30, 1, 7 * 24 * 60),
+    codeMinutes: intEnv(env, 'MOBILE_ENROL_MINUTES', 2 * 24 * 60, 1, 7 * 24 * 60),
     geofence: geofenceOf(env),
   };
 }
@@ -183,6 +203,6 @@ module.exports = {
   VERSION, PUB_LEN, BODY_LEN, CERT_LEN, MAX_WIEGAND,
   parseIssuerKey, newIssuerKey, issuerKeyLine, publicRaw, phoneKeyFromRaw,
   signRaw, verifyRaw, buildCert, parseCert,
-  wiegandOf, cardLabel, nextPhoneNumber, certNotAfter,
-  newEnrolCode, hashCode, config,
+  wiegandOf, cardLabel, pickPhoneNumber, certNotAfter,
+  RENEW_DOMAIN, checkRenewal, newEnrolCode, hashCode, config,
 };

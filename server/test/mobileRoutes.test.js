@@ -14,6 +14,9 @@ const tokens = new Map();        // id -> { id, person_id, type, number, status,
 let creds = new Map();           // token_id -> { public_key, wiegand, device_name, not_after, enrolled_at }
 let codes = [];                  // { id, token_id, code_hash, expires_ms, used }
 let nextCodeId = 1;
+let issued = new Set();          // mobile_numbers
+let syncs = [];                  // requestSync reasons
+let syncOff = [];                // boards without automatic sync
 
 function fakeQuery(sql, params = []) {
   const s = sql.replace(/\s+/g, ' ').trim();
@@ -25,24 +28,41 @@ function fakeQuery(sql, params = []) {
     const c = creds.get(Number(params[0]));
     return c ? [{ ...c }] : [];
   }
-  if (/FROM mobile_enrol_codes WHERE token_id = \? AND used_at IS NULL AND expires_at > NOW\(\)/.test(s)) {
-    return codes.filter(c => c.token_id === Number(params[0]) && !c.used && c.expires_ms > Date.now())
+  if (/FROM mobile_enrol_codes WHERE token_id = \? AND wiegand = \? AND used_at IS NULL AND expires_at > NOW\(\)/.test(s)) {
+    return codes.filter(c => c.token_id === Number(params[0]) && c.wiegand === params[1] && !c.used && c.expires_ms > Date.now())
       .map(c => ({ expires_at: new Date(c.expires_ms) }));
   }
   if (/FROM mobile_enrol_codes c WHERE c.code_hash = \?/.test(s)) {
     return codes.filter(c => c.code_hash === params[0] && !c.used && c.expires_ms > Date.now())
-      .map(c => ({ id: c.id, token_id: c.token_id }));
+      .map(c => ({ id: c.id, token_id: c.token_id, wiegand: c.wiegand }));
   }
-  if (/^SELECT number FROM tokens WHERE number REGEXP/.test(s)) {
-    return [...tokens.values()].filter(t => /^\d+$/.test(t.number) && Number(t.number) >= params[0] && Number(t.number) <= params[1])
-      .map(t => ({ number: t.number }));
+  if (/^SELECT CAST\(number AS UNSIGNED\) AS n FROM tokens .* UNION SELECT wiegand AS n FROM mobile_numbers/.test(s)) {
+    const nums = [...[...tokens.values()].map(t => Number(t.number)), ...issued];
+    return nums.filter(n => n >= params[0] && n <= params[1]).map(n => ({ n }));
   }
+  if (/^SELECT wiegand FROM mobile_numbers WHERE wiegand = \?/.test(s)) return issued.has(params[0]) ? [{ wiegand: params[0] }] : [];
+  if (/^INSERT IGNORE INTO mobile_numbers/.test(s)) {
+    if (issued.has(params[0])) return { affectedRows: 0 };
+    issued.add(params[0]);
+    return { affectedRows: 1 };
+  }
+  if (/^UPDATE tokens SET number = \?, facility_code = \?, .* WHERE id = \? AND number = \?/.test(s)) {
+    const t = tokens.get(Number(params[2]));
+    if (!t || t.number !== params[3]) return { affectedRows: 0 };
+    t.number = params[0];
+    return { affectedRows: 1 };
+  }
+  if (/^UPDATE mobile_credentials SET not_after/.test(s)) {
+    creds.get(Number(params[1])).not_after = new Date(params[0] * 1000);
+    return { affectedRows: 1 };
+  }
+  if (/^SELECT DISTINCT dev\.name FROM doors d/.test(s)) return syncOff.map(name => ({ name }));
   if (/^DELETE FROM mobile_enrol_codes WHERE token_id = \? AND used_at IS NULL/.test(s)) {
     codes = codes.filter(c => !(c.token_id === Number(params[0]) && !c.used));
     return { affectedRows: 1 };
   }
   if (/^INSERT INTO mobile_enrol_codes/.test(s)) {
-    codes.push({ id: nextCodeId++, token_id: Number(params[0]), code_hash: params[1], expires_ms: Date.now() + params[2] * 60000, used: false });
+    codes.push({ id: nextCodeId++, token_id: Number(params[0]), wiegand: params[1], code_hash: params[2], expires_ms: Date.now() + params[3] * 60000, used: false });
     return { affectedRows: 1 };
   }
   if (/^UPDATE mobile_enrol_codes SET used_at = NOW\(\) WHERE id = \? AND used_at IS NULL/.test(s)) {
@@ -67,6 +87,7 @@ stub('db', {
 });
 let role = 'Operator';
 stub('middleware/auth', { requireAuth: (req, _res, next) => { req.user = { id: 1, username: 'test', role }; next(); }, requireAdmin: (_q, _s, n) => n(), SECRET: 'x' });
+stub('lib/syncApply', { requestSync: why => syncs.push(why) });
 stub('middleware/audit', { audit: async () => {} });
 
 const issuer = mc.newIssuerKey();
@@ -92,6 +113,9 @@ beforeEach(() => {
   tokens.set(11, { id: 11, person_id: 1, type: 'card', number: '1117180', status: 'active', expiry_date: null, label: null, first_name: 'Sam', person_active: 1 });
   creds = new Map();
   codes = [];
+  issued = new Set();
+  syncs = [];
+  syncOff = [];
   role = 'Operator';
   routes.setConfigForTest({ ...baseCfg });
 });
@@ -137,17 +161,114 @@ test('only the newest code for a token works', async () => {
   assert.equal((await call('POST', '/enrol', { code: second.body.code, public_key: pubHex(phoneKey()) })).status, 200);
 });
 
-test('one phone per card number; a new number allows a new phone', async () => {
+// Set up a phone on token 10 and return its key and certificate.
+async function setUp(k = phoneKey()) {
   const c = await call('POST', '/tokens/10/enrol-code', {});
-  await call('POST', '/enrol', { code: c.body.code, public_key: pubHex(phoneKey()) });
+  const e = await call('POST', '/enrol', { code: c.body.code, public_key: pubHex(k), device_name: 'Old phone' });
+  assert.equal(e.status, 200);
+  return { k, cert: Buffer.from(e.body.certificate, 'base64') };
+}
+const renewBody = ({ k, cert }) => ({
+  certificate: cert.toString('base64'),
+  signature: mc.signRaw(k.privateKey, Buffer.concat([mc.RENEW_DOMAIN, cert])).toString('base64'),
+});
+
+test('move to new phone: new number and code in one step, the old phone is out', async () => {
+  const old = await setUp();
   const blocked = await call('POST', '/tokens/10/enrol-code', {});
   assert.equal(blocked.status, 409);
-  assert.match(blocked.body.error, /Replace card/);
+  assert.match(blocked.body.error, /Move to new phone/);
 
-  tokens.get(10).number = '16384002';               // Replace card: the old phone's number is dropped from the boards
-  const status = await call('GET', '/tokens/10');
-  assert.equal(status.body.enrolled, false);
-  assert.equal((await call('POST', '/tokens/10/enrol-code', {})).status, 200);
+  syncOff = ['Gate board'];
+  const m = await call('POST', '/tokens/10/move', {});
+  assert.equal(m.status, 200);
+  assert.notEqual(m.body.number, '16384001');
+  assert.equal(tokens.get(10).number, m.body.number);
+  assert.deepEqual(syncs, ['phone moved']);
+  assert.deepEqual(m.body.sync_off, ['Gate board']);
+  const st = (await call('GET', '/tokens/10')).body;
+  assert.equal(st.enrolled, false);
+  assert.equal(st.number_used, false);
+  assert.ok(st.code_pending_until);
+  assert.equal((await call('POST', '/renew', renewBody(old))).status, 403, 'the old phone cannot renew');
+
+  const e = await call('POST', '/enrol', { code: m.body.code, public_key: pubHex(phoneKey()) });
+  assert.equal(e.status, 200);
+  assert.equal(mc.parseCert(Buffer.from(e.body.certificate, 'base64')).wiegand, Number(m.body.number));
+});
+
+test('a number a phone has had is never given to another, even after its card is deleted', async () => {
+  await setUp();
+  creds.delete(10);                                          // card deleted, then put back with its old number
+  const again = await call('POST', '/tokens/10/enrol-code', {});
+  assert.equal(again.status, 409);
+  assert.equal((await call('GET', '/tokens/10')).body.number_used, true);
+  tokens.delete(10);
+  const { reusedNumberError } = require('../lib/mobileNumbers');
+  assert.match(await reusedNumberError('16384001'), /can't be used again/);
+  assert.equal(await reusedNumberError('1117180'), null);
+  assert.equal(await reusedNumberError('not a number'), null);
+});
+
+test('a code only works for the number it was made for', async () => {
+  const c = await call('POST', '/tokens/10/enrol-code', {});
+  tokens.get(10).number = '16390000';                        // Replace card while the code was still out
+  assert.equal((await call('GET', '/tokens/10')).body.code_pending_until, null);
+  assert.equal((await call('POST', '/enrol', { code: c.body.code, public_key: pubHex(phoneKey()) })).status, 400);
+  assert.equal(issued.size, 0);
+});
+
+test('move is refused without the role, for a card, when inactive', async () => {
+  role = 'Viewer';
+  assert.equal((await call('POST', '/tokens/10/move', {})).status, 403);
+  role = 'Operator';
+  assert.equal((await call('POST', '/tokens/11/move', {})).status, 404);
+  tokens.get(10).status = 'inactive';
+  assert.equal((await call('POST', '/tokens/10/move', {})).status, 400);
+  assert.equal(tokens.get(10).number, '16384001');
+});
+
+test('renewal: same phone and number, later end date', async () => {
+  const p = await setUp();
+  routes.setConfigForTest({ ...baseCfg, certDays: 500 });
+  const n = await call('POST', '/renew', renewBody(p));
+  assert.equal(n.status, 200);
+  const a = mc.parseCert(p.cert), b = mc.parseCert(Buffer.from(n.body.certificate, 'base64'));
+  assert.ok(mc.verifyRaw(crypto.createPublicKey(issuer), b.body, b.sig));
+  assert.deepEqual([b.credId, b.wiegand, b.siteId], [a.credId, a.wiegand, a.siteId]);
+  assert.deepEqual(b.phonePub, a.phonePub);
+  assert.ok(b.notAfter > a.notAfter + 100 * 86400);
+  assert.equal(creds.get(10).not_after.getTime(), b.notAfter * 1000);
+});
+
+test('renewal works for a phone that was off when its pass ran out', async () => {
+  const p = await setUp();
+  const c = mc.parseCert(p.cert);
+  p.cert = mc.buildCert({ issuerKey: issuer, credId: c.credId, wiegand: c.wiegand, notAfter: 1000, siteId: 4, phonePub: c.phonePub });
+  assert.equal((await call('POST', '/renew', renewBody(p))).status, 200);
+});
+
+test('renewal refused: other key, forged or altered pass, other site, cancelled, expired card', async () => {
+  const p = await setUp();
+  const good = renewBody(p);
+  assert.equal((await call('POST', '/renew', {})).status, 400);
+  assert.equal((await call('POST', '/renew', { ...good, signature: renewBody({ k: phoneKey(), cert: p.cert }).signature })).status, 400);
+  const bad = Buffer.from(p.cert); bad[8] ^= 1;
+  assert.equal((await call('POST', '/renew', renewBody({ k: p.k, cert: bad }))).status, 400);
+  // a door's challenge signature can't be passed off as a renewal
+  const door = mc.signRaw(p.k.privateKey, Buffer.concat([Buffer.from('AXSYS-BLE-v1'), p.cert])).toString('base64');
+  assert.equal((await call('POST', '/renew', { ...good, signature: door })).status, 400);
+  routes.setConfigForTest({ ...baseCfg, siteId: 5 });
+  assert.equal((await call('POST', '/renew', good)).status, 400);
+  routes.setConfigForTest({ ...baseCfg });
+
+  for (const [field, value] of [['status', 'lost'], ['person_active', 0], ['expiry_date', '2020-01-01'], ['number', '16390000']]) {
+    const was = tokens.get(10)[field];
+    tokens.get(10)[field] = value;
+    assert.equal((await call('POST', '/renew', good)).status, 403, field);
+    tokens.get(10)[field] = was;
+  }
+  assert.equal((await call('POST', '/renew', good)).status, 200);
 });
 
 test('refusals: not a phone token, inactive, bad key, number too big, not set up, no edit role', async () => {
@@ -176,13 +297,15 @@ test('refusals: not a phone token, inactive, bad key, number too big, not set up
   assert.equal((await call('GET', '/config')).body.enabled, false);
 });
 
-test('config gives the reader commands; next number skips numbers in use', async () => {
+test('config gives the reader commands; next number is in the phone range', async () => {
   const cfg = await call('GET', '/config');
   assert.equal(cfg.body.enabled, true);
   assert.deepEqual(cfg.body.reader_commands, [`issuer ${mc.publicRaw(issuer).toString('hex')}`, 'site 4']);
   const n = await call('GET', '/next-number');
-  assert.equal(n.body.number, '16384002');
-  assert.equal(n.body.label, '250:00002');
+  const num = Number(n.body.number);
+  assert.equal(num >> 16, 250);
+  assert.ok((num & 0xFFFF) >= 1000);
+  assert.equal(n.body.label, mc.cardLabel(num));
 });
 
 test('the QR link uses the browser address only when it is this host', () => {

@@ -112,6 +112,13 @@ async function applyMigrations() {
     enrolled_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (token_id) REFERENCES tokens(id) ON DELETE CASCADE
   )`);
+  await pool.query('ALTER TABLE mobile_enrol_codes ADD COLUMN IF NOT EXISTS wiegand INT UNSIGNED NULL AFTER token_id');
+  await pool.query(`CREATE TABLE IF NOT EXISTS mobile_numbers (
+    wiegand     INT UNSIGNED NOT NULL PRIMARY KEY,
+    token_id    INT UNSIGNED NULL,
+    issued_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`);
+  await pool.query('INSERT IGNORE INTO mobile_numbers (wiegand, token_id, issued_at) SELECT wiegand, token_id, enrolled_at FROM mobile_credentials');
   const rows = await pool.query(
     `SELECT column_name FROM information_schema.columns
      WHERE table_schema = DATABASE() AND table_name = 'sys_users'`

@@ -89,13 +89,19 @@ test('wiegandOf accepts only 24-bit decimal numbers', () => {
   assert.equal(m.cardLabel(16384001), '250:00001');
 });
 
-test('nextPhoneNumber skips numbers in use and card 0', () => {
-  const used = new Set(['16384001', '16384002', '999']);
-  assert.equal(m.nextPhoneNumber(used, 250), 16384003);
-  assert.equal(m.nextPhoneNumber(new Set(), 250), 16384001);
-  const full = new Set();
-  for (let c = 1; c <= 0xFFFF; c++) full.add(String((1 << 16) | c));
-  assert.equal(m.nextPhoneNumber(full, 1), null);
+test('pickPhoneNumber: random, never a used one, null when full', () => {
+  const lo = 250 << 16;
+  const all = Array.from({ length: 0xFFFF - 999 }, (_, i) => lo + 1000 + i);
+  const last = lo + 40000;
+  assert.equal(m.pickPhoneNumber(new Set(all.filter(n => n !== last)), 250), last, 'the only one left');
+  assert.equal(m.pickPhoneNumber(new Set(all), 250), null);
+  const picks = new Set(Array.from({ length: 20 }, () => m.pickPhoneNumber(new Set(), 250)));
+  assert.ok(picks.size > 15, 'not in a row');
+});
+
+test('setup codes last two days unless set otherwise', () => {
+  assert.equal(m.config({}).codeMinutes, 2880);
+  assert.equal(m.config({ MOBILE_ENROL_MINUTES: '30' }).codeMinutes, 30);
 });
 
 test('certificate end never passes the card expiry date', () => {

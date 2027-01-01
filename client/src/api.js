@@ -271,6 +271,8 @@ export const mobile = {
   token:      (tid)            => get(`/mobile/tokens/${tid}`),
   // base_url: where this app is open, so the QR code points at the same address
   enrolCode:  (tid, base_url)  => post(`/mobile/tokens/${tid}/enrol-code`, { base_url }),
+  // a different phone: new card number (the old phone stops working) and a code for the new one
+  move:       (tid, base_url)  => post(`/mobile/tokens/${tid}/move`, { base_url }),
 };
 
 export const health = () => get('/health');

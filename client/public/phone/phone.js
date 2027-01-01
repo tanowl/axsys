@@ -132,6 +132,28 @@ async function enrol() {
   }
 }
 
+// ── Renewal: a pass with under 30 days left is replaced, quietly, when the page opens ──
+const RENEW_DAYS = 30;
+async function renewIfDue() {
+  const cred = await kvGet('cred');
+  const keys = await kvGet('keys');
+  if (!cred || !keys) return;
+  const old = parseCert(cred.cert);
+  if (old.notAfter - Date.now() / 1000 > RENEW_DAYS * 86400) return;
+  const b64 = b => btoa(String.fromCharCode(...b));
+  const msg = concat(new TextEncoder().encode('AXSYS-RENEW-v1'), cred.cert);
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, msg));
+  const r = await fetch(new URL('../api/mobile/renew', location.href), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ certificate: b64(cred.cert), signature: b64(sig) }),
+  });
+  if (!r.ok) return;                         // offline or cancelled: the old pass runs to its end
+  await saveCert(b64ToBytes((await r.json()).certificate), { name: cred.name, label: cred.label });
+  show('', '');
+  render();
+}
+
 function deviceName() {
   const ua = navigator.userAgentData;
   const model = ua && ua.platform ? ua.platform : '';
@@ -278,4 +300,5 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btn-forget').addEventListener('click', forget);
   window.addEventListener('hashchange', render);
   render();
+  renewIfDue().catch(() => {});
 });

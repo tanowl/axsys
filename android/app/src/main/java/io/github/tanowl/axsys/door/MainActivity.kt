@@ -88,6 +88,11 @@ class MainActivity : AppCompatActivity() {
         Events.listener = { runOnUiThread { log.text = Events.recent(); geoInfo.text = Geo.describe(this) } }
         if (Store.handsFree && Store.cert != null && btPermissions().all { has(it) }) Geo.apply(this)   // picks up changes made in Settings
         refresh()
+        Renew.schedule(this)
+        if (Renew.due()) thread {
+            try { Renew.runIfDue() } catch (_: Exception) {}
+            runOnUiThread { refresh() }
+        }
     }
 
     override fun onPause() {
@@ -163,7 +168,8 @@ class MainActivity : AppCompatActivity() {
         if (enrolled) {
             val until = DateFormat.getDateInstance().format(Date(c!!.notAfter * 1000))
             status.text = if (Store.name.isNotEmpty()) "Hello ${Store.name}" else "Pass ready"
-            card.text = "Card ${DoorProto.cardLabel(c.wiegand)} · valid until $until\n${Store.server}"
+            card.text = "Card ${DoorProto.cardLabel(c.wiegand)} · valid until $until\n${Store.server}" +
+                if (Store.cancelled) "\n\nThis pass is no longer active. Ask for a new setup code." else ""
         } else {
             status.text = "Set up this phone"
             card.text = "In AXSYS, open the person, add a Phone token and press its QR button. Then scan the code here, or tap \"Open in the app\" on the setup page."
@@ -216,6 +222,9 @@ class MainActivity : AppCompatActivity() {
                 Store.cert = r.cert
                 Store.name = r.name
                 Store.server = t.host
+                Store.renewApi = t.renewApi
+                Store.cancelled = false
+                Renew.schedule(this)
                 r.geofence?.let { Store.geoLat = it.lat; Store.geoLng = it.lng; Store.geoRadius = it.radius }
                 Events.post("Pass set up from ${t.host}")
                 runOnUiThread {

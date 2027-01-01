@@ -60,6 +60,12 @@
 
         <receiver android:name=".GeofenceReceiver" android:exported="false" />
 
+        <!-- Daily check that renews the pass before it runs out. -->
+        <service
+            android:name=".RenewJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <service
             android:name=".DoorService"
             android:exported="false"

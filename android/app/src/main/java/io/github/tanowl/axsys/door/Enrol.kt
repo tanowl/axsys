@@ -11,6 +11,7 @@ import java.net.URL
 object Enrol {
     data class Target(val api: String, val code: String) {
         val host: String get() = Uri.parse(api).host ?: api
+        val renewApi: String get() = if (api.endsWith("/enrol")) api.removeSuffix("/enrol") + "/renew" else ""
     }
 
     /**
@@ -42,6 +43,26 @@ object Enrol {
     data class Geofence(val lat: Double, val lng: Double, val radius: Int)
     data class Result(val cert: ByteArray, val name: String, val label: String, val geofence: Geofence?)
 
+    data class Reply(val code: Int, val json: JSONObject)
+
+    /** Blocking POST of a JSON body. Throws when the server can't be reached. */
+    fun post(url: String, body: JSONObject): Reply {
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 10000
+            c.readTimeout = 15000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = c.responseCode
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            return Reply(code, try { JSONObject(text) } catch (_: Exception) { JSONObject() })
+        } finally {
+            c.disconnect()
+        }
+    }
+
     /** Blocking: call off the main thread. Throws with a readable message on failure. */
     fun enrol(t: Target): Result {
         PhoneKey.ensure()
@@ -49,18 +70,8 @@ object Enrol {
             .put("code", t.code)
             .put("public_key", DoorProto.hex(PhoneKey.publicRaw()))
             .put("device_name", "${Build.MANUFACTURER} ${Build.MODEL} (app)".take(64))
-            .toString().toByteArray()
-        val c = URL(t.api).openConnection() as HttpURLConnection
-        c.requestMethod = "POST"
-        c.connectTimeout = 10000
-        c.readTimeout = 15000
-        c.doOutput = true
-        c.setRequestProperty("Content-Type", "application/json")
-        c.outputStream.use { it.write(body) }
-        val ok = c.responseCode in 200..299
-        val text = (if (ok) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
-        val json = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
-        if (!ok) throw IllegalStateException(json.optString("error").ifEmpty { "The server said ${c.responseCode}" })
+        val (status, json) = post(t.api, body)
+        if (status !in 200..299) throw IllegalStateException(json.optString("error").ifEmpty { "The server said $status" })
         val cert = Base64.decode(json.getString("certificate"), Base64.DEFAULT)
         val parsed = DoorProto.parseCert(cert)
         require(parsed.phonePub.contentEquals(PhoneKey.publicRaw())) { "The server sent a pass for a different key" }

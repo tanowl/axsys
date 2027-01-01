@@ -11,5 +11,6 @@ class BootReceiver : BroadcastReceiver() {
         Store.init(ctx)
         Store.inside = null          // geofences are wiped by a restart: re-register, it answers inside/outside
         Geo.apply(ctx)
+        Renew.schedule(ctx)
     }
 }

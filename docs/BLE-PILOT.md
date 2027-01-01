@@ -128,19 +128,26 @@ Android app (tap, done, with the key in the phone's hardware keystore).
    run the script with that `issuer_private.pem` instead.) Back the key up: if it
    changes, every phone has to be set up again.
 2. **Check the phone range is free.** Phone numbers are facility **250**, which
-   is `MOBILE_FACILITY`: 16384001 upward. AXSYS refuses a number already used by
-   any card, and **Add Card → Kind: Phone** fills in the next free one.
+   is `MOBILE_FACILITY`: 16384000 to 16449535. **Add Card → Kind: Phone** fills in a
+   random unused one. AXSYS refuses a number that any card has, or that any phone
+   has ever had.
 3. **Add the phone** on the tester's person record: **Add Card**, Kind
    **Phone**, with the groups for the test door. The normal sync puts the number
    on the board like any card.
 4. **Set up the phone:** the <kbd>QR</kbd> button on that card → **Make setup
    code**. Scan the code with the phone's camera, which opens the phone page, and
    tap **Set up this phone**. Each code works once, for
-   `MOBILE_ENROL_MINUTES` (30).
+   `MOBILE_ENROL_MINUTES` (2880 = 2 days).
 5. **Revoke** by setting the card inactive or lost, the same as a fob: the board
-   stops accepting the number. To move a card to a new phone, use **Replace
-   card** to give it a new number first. AXSYS won't set up a second phone on the
-   same number, because the old phone's certificate would still work.
+   stops accepting the number. For a different phone, press the <kbd>QR</kbd> button
+   and **Move to new phone**: the card gets a new number and a new setup code in one
+   step, and keeps its groups, hours and dates. The old phone stops once the boards
+   update. If a board has automatic sync off, AXSYS says so, and an admin has to
+   apply the change there.
+6. **Renewal** needs nothing from staff. A pass lasts `MOBILE_CERT_DAYS` (365), and
+   the phone replaces it by itself when under 30 days are left, as long as the card
+   and the person are still active. App 0.2 or later; a phone set up with an older
+   app has to be set up once more.
 
 ## 7. Bench test (test board 192.168.0.201)
 

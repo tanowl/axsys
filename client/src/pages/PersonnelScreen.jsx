@@ -85,7 +85,7 @@ function TokenModal({ token, personId, onClose, onSaved }) {
   const upd = k => e => setF({ ...f, [k]: e.target.value });
   const [kindError, setKindError] = useState(null);
 
-  // Switching a new card to Phone fills in the next free phone number.
+  // Switching a new card to Phone fills in an unused phone number.
   const setKind = async kind => {
     setKindError(null);
     if (kind !== 'mobile') { setF(p => ({ ...p, type: kind })); return; }
@@ -175,24 +175,41 @@ function TokenModal({ token, personId, onClose, onSaved }) {
 }
 
 /* ── Phone setup (QR code for the phone page) ────────────────── */
-function PhoneSetupModal({ token, onClose }) {
+const codeLife = min => {
+  const [n, unit] = min % 1440 === 0 ? [min / 1440, 'day'] : min % 60 === 0 ? [min / 60, 'hour'] : [min, 'minute'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+};
+
+function PhoneSetupModal({ token, onClose, onMoved }) {
   const { data: st, loading, error, refetch } = useApi(() => mobileApi.token(token.id), [token.id]);
   const [make, { loading: making, error: makeError }] = useMutation();
   const [code, setCode] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [moved, setMoved] = useState(null);      // the reply to "Move to new phone"
+  const used = st && st.number_used;             // a phone had this number, so another one needs a new number
+  const base = `${window.location.origin}${import.meta.env.BASE_URL}`;
 
   const makeCode = async () => {
-    const base = `${window.location.origin}${import.meta.env.BASE_URL}`;
     try { setCode(await make(() => mobileApi.enrolCode(token.id, base))); } catch (_) { /* shown in the banner */ }
     refetch();
   };
+  const move = async () => {
+    const old = st.device_name ? `"${st.device_name}"` : 'The phone set up before';
+    if (!window.confirm(`Set up a different phone?\n\n${old} will stop opening doors, and this card gets a new number. Its access groups, hours and expiry stay the same.`)) return;
+    try {
+      const r = await make(() => mobileApi.move(token.id, base));
+      setCode(r); setMoved(r);
+    } catch (_) { /* shown in the banner */ }
+    refetch();
+  };
+  const close = () => { onClose(); if (moved) onMoved(); };   // the card list still shows the old number
   const copy = async () => {
     try { await navigator.clipboard.writeText(code.url); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch (_) {}
   };
   const when = d => (d ? new Date(d).toLocaleString() : '');
 
   return (
-    <Modal title={`Set up phone — ${token.label || 'Phone'}`} onClose={onClose}>
+    <Modal title={`Set up phone — ${token.label || 'Phone'}`} onClose={close}>
       <ErrorBanner error={error || makeError}/>
       {loading && <LoadingSpinner/>}
       {st && !st.enabled && (
@@ -201,26 +218,36 @@ function PhoneSetupModal({ token, onClose }) {
       {st && st.enabled && (<>
         <p style={{ marginTop:0 }}>Card number <b style={{ fontFamily:'DM Mono' }}>{st.card || token.number}</b>.{' '}
           {st.enrolled
-            ? <>Set up on <b>{st.device_name || 'a phone'}</b> on {when(st.enrolled_at)}, valid until {when(st.not_after)}.</>
+            ? <>Set up on <b>{st.device_name || 'a phone'}</b> on {when(st.enrolled_at)}, valid until {when(st.not_after)} (the phone renews it by itself).</>
             : 'No phone set up yet.'}
         </p>
-        {!code && !st.enrolled && (
+        {!code && !used && (
           <p>Make a one-time setup code, then scan it with the phone (Chrome on Android). The code works once{st.code_pending_until ? `; the last one is valid until ${when(st.code_pending_until)}` : ''}.</p>
         )}
-        {st.enrolled && !code && (
-          <div style={{ fontSize:13, color:'var(--slate-400)' }}>To move this to a different phone, give the card a new number first (Replace card), so the old phone stops working at the doors.</div>
+        {used && !code && (
+          <div style={{ fontSize:13, color:'var(--slate-400)' }}>For a different phone, or after the app was reinstalled, press <b>Move to new phone</b>. The old phone stops opening doors.</div>
+        )}
+        {moved && (
+          <div style={{ marginBottom:10, padding:'8px 12px', borderRadius:6, fontSize:13, background: moved.sync_off.length ? '#fef3c7' : '#d1fae5', color: moved.sync_off.length ? '#92400e' : '#065f46' }}>
+            {moved.sync_off.length
+              ? <><b>The old phone may still open doors.</b> Automatic sync is off for {moved.sync_off.join(', ')}. An admin needs to go to <b>System → Devices &amp; Doors</b>, open <b>Board sync</b> and press <b>Apply changes now</b>.</>
+              : <>The old phone stops opening doors as soon as the boards update, normally within a minute.</>}
+          </div>
         )}
         {code && (
           <div style={{ textAlign:'center' }}>
             <img src={code.qr} alt="Setup QR code" width={240} height={240} style={{ imageRendering:'pixelated', background:'#fff', padding:6, borderRadius:8 }}/>
-            <div style={{ fontSize:13, color:'var(--slate-400)', margin:'6px 0' }}>Scan with the phone's camera. Valid for {code.minutes} minutes, once.</div>
+            <div style={{ fontSize:13, color:'var(--slate-400)', margin:'6px 0' }}>Scan with the phone's camera, or send the link. Works once, within {codeLife(code.minutes)}.</div>
             <button className="xs" onClick={copy}><i className="ti ti-copy"/> {copied ? 'Copied' : 'Copy link'}</button>
           </div>
         )}
       </>)}
       <div className="modal-actions">
-        <button onClick={onClose}>Close</button>
-        {st && st.enabled && !st.enrolled && (
+        <button onClick={close}>Close</button>
+        {st && st.enabled && used && !code && (
+          <button className="primary" onClick={move} disabled={making}>{making ? 'Moving…' : 'Move to new phone'}</button>
+        )}
+        {st && st.enabled && !used && (
           <button className="primary" onClick={makeCode} disabled={making}>{making ? 'Making…' : code ? 'Make a new code' : 'Make setup code'}</button>
         )}
       </div>
@@ -398,7 +425,7 @@ function PersonModal({ person, onClose, onSaved, onChanged, openCard }) {
       )}
       {/* API-connected card modal for existing persons: add (null) or edit (existing) */}
       {tokenModal?.mode === 'phone' && person?.id && (
-        <PhoneSetupModal token={tokenModal.token} onClose={() => setTokenModal(null)}/>
+        <PhoneSetupModal token={tokenModal.token} onClose={() => setTokenModal(null)} onMoved={() => (onChanged || onSaved)()}/>
       )}
 
       {(tokenModal?.mode === 'add' || tokenModal?.mode === 'edit') && person?.id && (

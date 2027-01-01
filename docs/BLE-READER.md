@@ -41,7 +41,11 @@ per-person list.
   already `reject`).
 - **Never reuse a number.** A revoked phone's number stays retired. Then an
   old, still-valid certificate (below) can never open a door through someone
-  else's token.
+  else's token. The `mobile_numbers` table keeps every number a certificate was
+  signed for, even after the card or person is deleted. Personnel import is the one
+  exception: it puts people back with the numbers they already had.
+- **Random, not in a row,** so nobody can guess the next resident's number and write
+  it to a blank card. Cards below 1000 are left for numbers typed by hand.
 
 ## 2. Keys and certificates
 
@@ -135,15 +139,20 @@ impossible. The risk is the same as for any BLE or NFC credential.
 1. **AXSYS (admin):** on a person, choose **Add phone**. AXSYS creates a
    `mobile` token, allocates a number from the phone range, and puts it in the
    person's groups as usual. AXSYS shows a one-time enrolment QR containing the
-   server URL and a random token. The token is single-use and lasts 10 minutes.
+   server URL and a random token. The token is single-use and lasts 2 days.
 2. **App:** scan the QR, create a key pair in secure hardware, and POST
    `{ enrol_token, pubkey, device_name }` to `POST /api/mobile/enrol` over HTTPS.
 3. **AXSYS** checks and uses up the token, signs the certificate, stores the
    public key and fingerprint on the token, and returns the certificate. From
    this point the token is a normal card for board sync.
-4. **Renewal:** about 30 days before `not_after`, the app sends
-   `POST /api/mobile/renew`, signed with its own key. AXSYS reissues only if the
-   token is still active.
+4. **Renewal:** from 30 days before `not_after`, the phone sends
+   `POST /api/mobile/renew` with `{ certificate, signature }`, where the signature is
+   its own key over `SHA-256("AXSYS-RENEW-v1" ‖ certificate)`. AXSYS reissues only
+   for the phone set up now, with the number the card has now, while the card and
+   person are active. An expired certificate can still be renewed, so a phone that
+   was off for months recovers by itself.
+5. **Another phone:** `POST /api/mobile/tokens/:tid/move` gives the token a new number
+   and a new setup code together. The old phone's number comes off the boards.
 
 Later, self-service enrolment could replace step 1 (a resident signs in once,
 for example through Unlockr's login, to get an enrolment QR). This is the only

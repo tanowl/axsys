@@ -5,6 +5,7 @@ const { requireAuth, requireAdmin }   = require('../middleware/auth');
 const { audit }                       = require('../middleware/audit');
 const { CONFIRM_WORD, buildSnapshots, restoreAccess, doorCounts } = require('../lib/personAccess');
 const { MEMBERSHIP, replaceTokenGroups } = require('../lib/cardGroups');
+const { reusedNumberError } = require('../lib/mobileNumbers');
 const { validityWindow }              = require('../lib/zkTime');
 const {
   validateTokenNumber, checkDuplicatePolicy, isFullTimeSchedule,
@@ -715,7 +716,7 @@ router.post('/', requireAuth, async (req, res) => {
     );
     const seenPins = new Set();
     for (const t of tokens) {
-      const err = await validateTokenForSave(t.type, t.number, 0);
+      const err = await validateTokenForSave(t.type, t.number, 0) || await reusedNumberError(t.number);
       if (err) return res.status(400).json({ error: err });
       if (['card','fob','vehicle','mobile'].includes(t.type)) {
         const key = String(t.number || '').trim();
@@ -835,7 +836,7 @@ router.post('/:id/tokens', requireAuth, async (req, res) => {
   const override = req.body.schedule_override_id ? Number(req.body.schedule_override_id) : null;
   if (!type || !number) return res.status(400).json({ error: 'type and number required' });
   try {
-    const err = await validateTokenForSave(type, number, 0);
+    const err = await validateTokenForSave(type, number, 0) || await reusedNumberError(number);
     if (err) return res.status(400).json({ error: err });
 
     // Board pin (ZK id): if supplied it must be unique.
@@ -880,7 +881,7 @@ router.put('/:id/tokens/:tid', requireAuth, async (req, res) => {
 
     // Range / duplicate checks apply when the card number changes.
     if (number !== prev.number) {
-      const err = await validateTokenForSave(type, number, req.params.tid);
+      const err = await validateTokenForSave(type, number, req.params.tid) || await reusedNumberError(number);
       if (err) return res.status(400).json({ error: err });
     }
 
@@ -940,7 +941,7 @@ router.post('/:id/tokens/:tid/replace-card', requireAuth, async (req, res) => {
     if (!old.length) return res.status(404).json({ error: 'Card not found' });
     const prev = old[0];
     if (number === String(prev.number)) return res.status(400).json({ error: 'That is already this card\'s number' });
-    const err = await validateTokenForSave(prev.type, number, req.params.tid);
+    const err = await validateTokenForSave(prev.type, number, req.params.tid) || await reusedNumberError(number);
     if (err) return res.status(400).json({ error: err });
     await execute('UPDATE tokens SET number=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND person_id=?', [number, req.params.tid, req.params.id]);
     await audit(req, 'Replaced card', `Token id:${req.params.tid} ${prev.number} -> ${number}`);

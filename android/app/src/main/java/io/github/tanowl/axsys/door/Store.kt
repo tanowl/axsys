@@ -18,6 +18,14 @@ object Store {
     var server: String
         get() = p.getString("server", "") ?: ""
         set(v) = p.edit().putString("server", v).apply()
+    /** Where to renew the pass; empty for a pass set up before the app could renew. */
+    var renewApi: String
+        get() = p.getString("renewApi", "") ?: ""
+        set(v) = p.edit().putString("renewApi", v).apply()
+    /** AXSYS said this pass is no longer active. */
+    var cancelled: Boolean
+        get() = p.getBoolean("cancelled", false)
+        set(v) = p.edit().putBoolean("cancelled", v).apply()
 
     /** Open automatically when a door is close. */
     var handsFree: Boolean
@@ -50,5 +58,5 @@ object Store {
         get() = if (p.contains("inside")) p.getBoolean("inside", true) else null
         set(v) = p.edit().apply { if (v == null) remove("inside") else putBoolean("inside", v) }.apply()
 
-    fun forget() { p.edit().remove("cert").remove("name").remove("server").remove("inside").putBoolean("handsFree", false).apply() }
+    fun forget() { p.edit().remove("cert").remove("name").remove("server").remove("renewApi").remove("cancelled").remove("inside").putBoolean("handsFree", false).apply() }
 }
