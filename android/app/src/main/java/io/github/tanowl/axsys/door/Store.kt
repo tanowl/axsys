@@ -12,6 +12,11 @@ object Store {
     var cert: ByteArray?
         get() = p.getString("cert", null)?.let { Base64.decode(it, Base64.NO_WRAP) }
         set(v) = p.edit().putString("cert", v?.let { Base64.encodeToString(it, Base64.NO_WRAP) }).apply()
+    /** The Keystore name of the key the saved pass belongs to. */
+    val keyAlias: String get() = p.getString("keyAlias", null) ?: "axsys-door"     // the name used up to app 0.2
+    /** A new pass and its key change together. Waits until they are on disk: the old key is deleted next. */
+    fun savePass(cert: ByteArray, alias: String): Boolean =
+        p.edit().putString("cert", Base64.encodeToString(cert, Base64.NO_WRAP)).putString("keyAlias", alias).commit()
     var name: String
         get() = p.getString("name", "") ?: ""
         set(v) = p.edit().putString("name", v).apply()
@@ -58,5 +63,5 @@ object Store {
         get() = if (p.contains("inside")) p.getBoolean("inside", true) else null
         set(v) = p.edit().apply { if (v == null) remove("inside") else putBoolean("inside", v) }.apply()
 
-    fun forget() { p.edit().remove("cert").remove("name").remove("server").remove("renewApi").remove("cancelled").remove("inside").putBoolean("handsFree", false).apply() }
+    fun forget() { p.edit().remove("cert").remove("keyAlias").remove("name").remove("server").remove("renewApi").remove("cancelled").remove("inside").putBoolean("handsFree", false).apply() }
 }

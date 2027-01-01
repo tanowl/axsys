@@ -9,31 +9,41 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
-/** The phone's door key: P-256 in the Android Keystore (secure hardware), never exportable. */
+/**
+ * The phone's door key: P-256 in the Android Keystore (secure hardware), never exportable.
+ * Each setup makes its own key. The one in use is named by Store.keyAlias and is only removed
+ * once the pass for a new key has been saved, so a setup that fails leaves the old pass working.
+ */
 object PhoneKey {
-    private const val ALIAS = "axsys-door"
+    private const val PREFIX = "axsys-door"
     private fun ks() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    fun exists() = ks().containsAlias(ALIAS)
+    fun exists() = ks().containsAlias(Store.keyAlias)
 
-    fun create() {
+    /** Makes a key for a new setup, next to the one in use, and returns its name. */
+    fun create(): String {
+        val alias = "$PREFIX-${java.util.UUID.randomUUID()}"
         val gen = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
         gen.initialize(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .build()
         )
         gen.generateKeyPair()
+        return alias
     }
 
-    fun ensure() { if (!exists()) create() }
+    fun delete(alias: String) { ks().apply { if (containsAlias(alias)) deleteEntry(alias) } }
 
-    fun delete() { if (exists()) ks().deleteEntry(ALIAS) }
+    /** Removes every door key except this one (null: all of them). */
+    fun keepOnly(alias: String?) {
+        ks().apply { aliases().toList().filter { it.startsWith(PREFIX) && it != alias }.forEach { deleteEntry(it) } }
+    }
 
     /** 65-byte uncompressed point 04 || X || Y, the format AXSYS and the reader use. */
-    fun publicRaw(): ByteArray {
-        val pub = ks().getCertificate(ALIAS).publicKey as ECPublicKey
+    fun publicRaw(alias: String): ByteArray {
+        val pub = ks().getCertificate(alias).publicKey as ECPublicKey
         fun fixed(v: java.math.BigInteger): ByteArray {
             val b = v.toByteArray()
             val out = ByteArray(32)
@@ -45,7 +55,7 @@ object PhoneKey {
     }
 
     fun sign(msg: ByteArray): ByteArray {
-        val key = ks().getKey(ALIAS, null) as PrivateKey
+        val key = ks().getKey(Store.keyAlias, null) as PrivateKey
         val s = Signature.getInstance("SHA256withECDSA")
         s.initSign(key)
         s.update(msg)

@@ -41,7 +41,7 @@ object Enrol {
     }
 
     data class Geofence(val lat: Double, val lng: Double, val radius: Int)
-    data class Result(val cert: ByteArray, val name: String, val label: String, val geofence: Geofence?)
+    data class Result(val name: String, val label: String, val geofence: Geofence?)
 
     data class Reply(val code: Int, val json: JSONObject)
 
@@ -63,21 +63,32 @@ object Enrol {
         }
     }
 
-    /** Blocking: call off the main thread. Throws with a readable message on failure. */
+    /**
+     * Blocking: call off the main thread. Saves the new pass; throws with a readable message on
+     * failure, in which case the pass already on this phone is left as it was.
+     */
+    @Synchronized
     fun enrol(t: Target): Result {
-        PhoneKey.ensure()
-        val body = JSONObject()
-            .put("code", t.code)
-            .put("public_key", DoorProto.hex(PhoneKey.publicRaw()))
-            .put("device_name", "${Build.MANUFACTURER} ${Build.MODEL} (app)".take(64))
-        val (status, json) = post(t.api, body)
-        if (status !in 200..299) throw IllegalStateException(json.optString("error").ifEmpty { "The server said $status" })
-        val cert = Base64.decode(json.getString("certificate"), Base64.DEFAULT)
-        val parsed = DoorProto.parseCert(cert)
-        require(parsed.phonePub.contentEquals(PhoneKey.publicRaw())) { "The server sent a pass for a different key" }
-        val g = json.optJSONObject("geofence")?.let {
-            if (it.has("lat") && it.has("lng")) Geofence(it.getDouble("lat"), it.getDouble("lng"), it.optInt("radius_m", 300)) else null
+        val alias = PhoneKey.create()
+        try {
+            val pub = PhoneKey.publicRaw(alias)
+            val body = JSONObject()
+                .put("code", t.code)
+                .put("public_key", DoorProto.hex(pub))
+                .put("device_name", "${Build.MANUFACTURER} ${Build.MODEL} (app)".take(64))
+            val (status, json) = post(t.api, body)
+            if (status !in 200..299) throw IllegalStateException(json.optString("error").ifEmpty { "The server said $status" })
+            val cert = Base64.decode(json.getString("certificate"), Base64.DEFAULT)
+            require(DoorProto.parseCert(cert).phonePub.contentEquals(pub)) { "The server sent a pass for a different key" }
+            val g = json.optJSONObject("geofence")?.let {
+                if (it.has("lat") && it.has("lng")) Geofence(it.getDouble("lat"), it.getDouble("lng"), it.optInt("radius_m", 300)) else null
+            }
+            check(Store.savePass(cert, alias)) { "The pass could not be saved on this phone" }
+            PhoneKey.keepOnly(alias)
+            return Result(json.optString("name"), json.optString("label"), g)
+        } catch (e: Exception) {
+            if (Store.keyAlias != alias) PhoneKey.delete(alias)
+            throw e
         }
-        return Result(cert, json.optString("name"), json.optString("label"), g)
     }
 }

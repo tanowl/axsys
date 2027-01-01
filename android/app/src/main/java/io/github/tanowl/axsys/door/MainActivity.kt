@@ -217,9 +217,7 @@ class MainActivity : AppCompatActivity() {
         status.text = "Setting up…"
         thread {
             try {
-                if (Store.cert != null) PhoneKey.delete()      // new pass, new key: the old pass stops working here
                 val r = Enrol.enrol(t)
-                Store.cert = r.cert
                 Store.name = r.name
                 Store.server = t.host
                 Store.renewApi = t.renewApi
@@ -237,7 +235,8 @@ class MainActivity : AppCompatActivity() {
                         .show()
                 }
             } catch (e: Exception) {
-                runOnUiThread { refresh(); toast("Setup failed: ${e.message ?: e.javaClass.simpleName}") }
+                runOnUiThread { refresh(); toast("Setup failed: ${e.message ?: e.javaClass.simpleName}" +
+                    if (Store.cert != null) "\nYour existing pass hasn't changed." else "") }
             }
         }
     }
@@ -248,7 +247,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage("This phone will stop opening doors. To use it again you'll need a new setup code.")
             .setPositiveButton("Remove") { _, _ ->
                 stopService(Intent(this, DoorService::class.java))
-                Store.forget(); PhoneKey.delete(); Geo.apply(this)
+                Store.forget(); PhoneKey.keepOnly(null); Geo.apply(this)
                 Events.post("Pass removed")
                 refresh()
             }

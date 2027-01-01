@@ -55,8 +55,11 @@ object Renew {
         val a = DoorProto.parseCert(cert)
         val b = DoorProto.parseCert(new)
         if (a.credId != b.credId || a.wiegand != b.wiegand || a.siteId != b.siteId || !a.phonePub.contentEquals(b.phonePub)) return false
-        Store.cert = new
-        Store.cancelled = false
+        synchronized(Enrol) {                                          // a setup may have finished since the check above
+            if (Store.cert?.contentEquals(cert) != true) return false
+            Store.cert = new
+            Store.cancelled = false
+        }
         Events.post("Pass renewed")
         return true
     }

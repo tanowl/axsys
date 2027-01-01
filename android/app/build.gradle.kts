@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.tanowl.axsys.door"
         minSdk = 31          // Android 12+: the Bluetooth permissions this app uses
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2-pilot"
+        versionCode = 3
+        versionName = "0.3-pilot"
     }
 
     buildTypes {
