@@ -10,6 +10,7 @@ import {
 import { useApi, useMutation } from '../hooks/useApi.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { Modal, LoadingSpinner, ErrorBanner, ConnectionStatus } from '../components/shared.jsx';
+import { loadPending } from '../lib/boardSetupPending.js';
 import DoorActionsModal from '../components/DoorActionsModal.jsx';
 import { useBoardTypes } from '../lib/boardTypes.js';
 import { summarizeDays } from '../lib/scheduleSummary.js';
@@ -140,6 +141,7 @@ export function DevicesScreen() {
   const [clearBoard, { loading: clearing }] = useMutation();
   const [replaceBoard, { loading: replacing }] = useMutation();
   const [replaceReport, setReplaceReport] = useState(null); // per-step report from POST /replace
+  const [setupPending] = useState(loadPending);               // a board left unfinished on Board setup
   const [notice, setNotice] = useState('');                  // success message shown above the device list
   const [delAsk, setDelAsk] = useState(null);                // delete preview for the device being deleted
   const [delId, setDelId] = useState(null);
@@ -349,6 +351,7 @@ export function DevicesScreen() {
       </div>
       <ErrorBanner error={error} onRetry={refetch}/>
       {deleteError && <div className="error-banner" style={{marginBottom:16}}><i className="ti ti-alert-circle"/>{deleteError}<button className="xs ghost" style={{marginLeft:'auto'}} onClick={()=>setDeleteError('')}>×</button></div>}
+      {isAdmin && setupPending && <div className="error-banner" style={{marginBottom:16}}><i className="ti ti-alert-triangle"/><span><b>Board setup isn't finished.</b> Board {setupPending.serial} at {setupPending.ip} still needs to be saved as a device.</span><button className="sm" style={{marginLeft:'auto'}} onClick={()=>{window.location.hash='#/boardsetup';}}>Finish it</button></div>}
       {notice && <div className="success-banner" style={{marginBottom:16}}><i className="ti ti-circle-check"/>{notice}<button className="xs ghost" style={{marginLeft:'auto'}} onClick={()=>setNotice('')}>×</button></div>}
       <div className="card" style={{marginBottom:20}}>
         <TableCount t={devTT} noun="devices"/>

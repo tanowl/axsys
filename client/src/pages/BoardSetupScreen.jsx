@@ -2,12 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { boardSetup as api, devices as devApi } from '../api.js';
 import { useApi } from '../hooks/useApi.js';
 import { LoadingSpinner, ConnectionStatus } from '../components/shared.jsx';
+import { loadPending, savePending } from '../lib/boardSetupPending.js';
 import { useBoardTypes } from '../lib/boardTypes.js';
 
 const mono = { fontFamily:'DM Mono', fontSize:13 };
 const hint = { fontSize:12.5, color:'var(--slate-500)', marginTop:6, lineHeight:1.5 };
-const Step = ({ n, title, children }) => (
-  <div className="card" style={{ padding:16, marginBottom:16 }}>
+const Step = ({ n, title, children, innerRef, highlight }) => (
+  <div ref={innerRef} className="card" style={{ padding:16, marginBottom:16, ...(highlight ? { border:'2px solid var(--indigo)' } : {}) }}>
     <div style={{ fontWeight:600, fontSize:14.5, marginBottom:10 }}><span className="badge b-indigo" style={{ marginRight:8 }}>{n}</span>{title}</div>
     {children}
   </div>
@@ -34,6 +35,9 @@ export function BoardSetupScreen() {
   const [newName, setNewName] = useState('');
   const [done, setDone] = useState(null);            // the /assign answer
   const [connected, setConnected] = useState(false);
+  const [pending, setPendingState] = useState(loadPending);   // address changed, step 4 not saved yet
+  const setPending = p => { savePending(p); setPendingState(p); };
+  const lastStep = useRef(null);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
@@ -58,6 +62,7 @@ export function BoardSetupScreen() {
     if (!window.confirm(`Change the address of board ${board.serial}?\n\n${board.at}  →  ${to.ip}\n\nIt keeps using ${board.at} until you restart it.${board.connected ? `\n\nAXSYS is connected to this board now. Its doors keep working for cards, but AXSYS can't reach it again until you finish these steps.` : ''}`)) return;
     run('send', async () => {
       const r = await api.address({ ip: board.at, serial: board.serial, to: to.ip, mask: to.mask, gateway: to.gateway, password });
+      setPending({ serial: board.serial, ip: to.ip, mac: r.mac, model: board.model, doors: board.doors, firmware: board.firmware });
       setWaiting({ ip: to.ip, mac: r.mac, since: Date.now() });
     });
   };
@@ -78,8 +83,19 @@ export function BoardSetupScreen() {
     return () => { stop = true; };
   }, [waiting, ready]);
 
+  // Pick up a board left at step 3 or 4, e.g. after looking at another page.
+  const resume = () => {
+    restart(); setError('');
+    setBoard({ ...pending, at: pending.ip });
+    setTo({ ip: pending.ip, mask: status?.network?.mask || '', gateway: status?.network?.gateway || '' });
+    setWaiting({ ip: pending.ip, mac: pending.mac, since: Date.now() });
+  };
+  // The last step appears below the others: bring it into view so it isn't missed.
+  useEffect(() => { if (ready) lastStep.current?.scrollIntoView({ behavior:'smooth', block:'center' }); }, [ready]);
+
   const assign = () => run('assign', async () => {
     setDone(await api.assign({ ip: ready, serial: board.serial, password, ...(target === 'new' ? { name: newName } : { deviceId: Number(target) }) }));
+    if (pending?.serial === board.serial) setPending(null);
   });
   useEffect(() => {
     if (!done?.followed || connected) return undefined;
@@ -109,6 +125,15 @@ export function BoardSetupScreen() {
       </div>
       <div style={{ color:'var(--slate-500)', fontSize:13.5, marginBottom:16 }}>Find a controller on this network, set its address and load it from AXSYS. Use it for a new board, or one that has been factory reset.</div>
       {error && <div className="error-banner" style={{ marginBottom:16 }}><i className="ti ti-alert-circle"/>{error}<button className="xs ghost" style={{ marginLeft:'auto' }} onClick={() => setError('')}>×</button></div>}
+
+      {status?.available && !done && (pending || ready) && <div className="error-banner" style={{ marginBottom:16 }}>
+        <i className="ti ti-alert-triangle"/>
+        {board ? (ready ? <span><b>Not finished yet.</b> Choose which device this board is in step 4, then press Save.</span>
+            : <span><b>Not finished yet.</b> Restart the board (step 3), then choose which device it is and press Save.</span>)
+          : <><span><b>Board {pending.serial} isn't finished.</b> It was given the address {pending.ip} but not saved as an AXSYS device.</span>
+              <button className="sm" style={{ marginLeft:'auto' }} disabled={!!busy} onClick={resume}>Continue</button>
+              <button className="xs ghost" title="Forget this reminder" onClick={() => setPending(null)}>×</button></>}
+      </div>}
 
       {!status?.available ? (
         <div className="card" style={{ padding:16 }}>
@@ -161,7 +186,7 @@ export function BoardSetupScreen() {
           </>}
         </Step>}
 
-        {ready && <Step n="4" title="Which device is it?">
+        {ready && <Step n="4" title={done ? 'Which device is it?' : 'Last step: which device is it?'} innerRef={lastStep} highlight={!done}>
           {!done ? <div style={{ display:'flex', gap:8, alignItems:'flex-end', flexWrap:'wrap' }}>
             <div className="field" style={{ margin:0, minWidth:260 }}><label htmlFor="bs-target">AXSYS device</label>
               <select id="bs-target" value={target} onChange={e => setTarget(e.target.value)}>

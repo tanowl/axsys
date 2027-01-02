@@ -18,7 +18,8 @@ A new or reset board starts at **192.168.1.201**. Connect one new board at a tim
 5. **Load its cards and settings** opens Replace board, which writes the cards, schedules and door
    settings.
 
-If you close the page part way, start again with Find boards. A board that already has the right
+If you leave the page part way, it and Devices & Doors remind you, in that browser, until step 4 is
+saved: press **Continue**. In another browser, start again with Find boards. A board that already has the right
 address can skip step 2 with **Keep**.
 
 The **IP / Connection** box in Edit Device is where AXSYS *looks for* a board. It does not change the board.
