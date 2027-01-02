@@ -206,7 +206,7 @@ All endpoints are under `/api` and take a `Bearer` token from `/api/auth/login`.
 | GET | /api/devices/:id/check | Admin | Compare a board with AXSYS (read-only) |
 | POST | /api/devices/:id/clear | Admin | Clear a board's cards (not its event log) |
 | POST | /api/devices/:id/replace | Admin | Re-provision a replacement board from the database |
-| GET/POST/PUT/DELETE | /api/doors | Bearer | Doors |
+| GET/POST/PUT/DELETE | /api/doors | Bearer | Doors. `unlock_seconds` (1-254, null = 5) is how long a door unlocks for; a save answers `board: {ok, error}`, whether the controller took the settings |
 | POST | /api/doors/:id/unlock | Bearer | Remote door open |
 | GET/POST/PUT/DELETE | /api/readers | Bearer | Readers |
 | GET/POST/DELETE | /api/departments | Bearer | Departments |

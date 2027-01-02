@@ -46,9 +46,10 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
   const [intraSched, setIntraSched] = useState('');
   const [editing,   setEditing]   = useState(false);
   const [editError, setEditError] = useState('');
+  const [boardWarning, setBoardWarning] = useState('');   // saved, but the controller didn't take it
   const [saving,    setSaving]    = useState(false);
   const [deleting,  setDeleting]  = useState(false);
-  const [f, setF] = useState({ name:'', device_id:'', door_number:1, authorize_door_id:'', verify_mode:'card', apb_timeout:0, first_card_open:false, multi_card_open:false });
+  const [f, setF] = useState({ name:'', device_id:'', door_number:1, authorize_door_id:'', verify_mode:'card', apb_timeout:0, first_card_open:false, multi_card_open:false, unlock_seconds:'' });
   // Timed-open countdown persists across open/close so the door auto-secures.
   const [openTimer, setOpenTimer] = useState(null);
 
@@ -64,10 +65,12 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
     setIntraSched('');
     setEditing(false);
     setEditError('');
+    setBoardWarning('');
     if (door.id) {
       setF({
         name: door.name, device_id: door.device_id, door_number: door.door_number,
         authorize_door_id: door.authorize_door_id ?? '',
+        unlock_seconds: door.unlock_seconds ?? '',
         verify_mode: door.verify_mode || 'card',
         apb_timeout: door.apb_timeout || 0,
         first_card_open: !!door.first_card_open,
@@ -108,10 +111,10 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
     }
   };
 
-  const handleUnlock = async (seconds = 5) => {
+  const handleUnlock = async () => {
     setUnlocking(true);
     try {
-      await doorApi.unlock(liveDoor.id, seconds);
+      await doorApi.unlock(liveDoor.id);
     } catch (err) {
       alert(`Unlock failed: ${err.message}`);
     } finally {
@@ -140,11 +143,13 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
 
   const saveEdit = async () => {
     setEditError('');
+    setBoardWarning('');
     setSaving(true);
     try {
-      await doorApi.update(liveDoor.id, {
+      const r = await doorApi.update(liveDoor.id, {
         name: f.name, device_id: f.device_id, door_number: f.door_number,
         authorize_door_id: f.authorize_door_id === '' ? null : Number(f.authorize_door_id),
+        unlock_seconds: f.unlock_seconds === '' ? null : Number(f.unlock_seconds),
         verify_mode: f.verify_mode,
         apb_timeout: Number(f.apb_timeout) || 0,
         first_card_open: f.first_card_open ? 1 : 0,
@@ -152,6 +157,7 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
       });
       await refreshDoors();
       setEditing(false);
+      if (r?.board && !r.board.ok) setBoardWarning(`Saved in AXSYS, but the controller didn't take the new settings (${r.board.error}). The door keeps its old ones. When the controller is back online, edit the door and save again.`);
     } catch (err) {
       setEditError(err.message || 'Save failed');
     } finally {
@@ -194,6 +200,8 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
         </div>
       </div>
 
+      {boardWarning && <div className="error-banner" style={{ marginBottom:12 }}><i className="ti ti-alert-circle"/>{boardWarning}</div>}
+
       {editing ? (
         <>
           <div className="field"><label htmlFor="door-modal-name">Door Name</label><input id="door-modal-name" name="name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="e.g. Main Entry"/></div>
@@ -208,6 +216,10 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
                 {Array.from({ length: doorDevice?.door_count || 4 }, (_, i) => i + 1).map(n => <option key={n} value={n}>Door {n}</option>)}
               </select>
             </div>
+          </div>
+          <div className="field"><label htmlFor="door-modal-unlock">Unlock time (seconds)</label>
+            <input id="door-modal-unlock" name="unlock_seconds" type="number" min="1" max="254" step="1" value={f.unlock_seconds} onChange={e => setF({ ...f, unlock_seconds: e.target.value })} placeholder="5"/>
+            <div style={{ fontSize:12, color:'var(--slate-400)', marginTop:4 }}>How long the door stays unlocked each time it opens, for every card, fob and phone. Blank = 5 seconds.</div>
           </div>
           {isAdmin && (
             <details className="advanced" style={{ marginTop:10 }}>
@@ -259,8 +271,8 @@ export default function DoorActionsModal({ door, doors = [], devices = [], sched
             className="primary"
             style={{ width:'100%', marginBottom:10, padding:'10px', display:'flex', alignItems:'center', justifyContent:'center', gap:8 }}
             disabled={unlocking}
-            onClick={() => handleUnlock(5)}>
-            <i className="ti ti-lock-open"/>{unlocking ? 'Opening…' : 'Remote Open (5s)'}
+            onClick={() => handleUnlock()}>
+            <i className="ti ti-lock-open"/>{unlocking ? 'Opening…' : `Remote Open (${liveDoor.unlock_seconds || 5}s)`}
           </button>
 
           {isC3 && <>

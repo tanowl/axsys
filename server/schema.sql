@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS doors (
   apb_timeout SMALLINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Anti-passback timeout in seconds (DoorN InTimeAPB), 0 = off',
   first_card_open TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'First card opens the door for the group (DoorNFirstCardOpenDoor)',
   multi_card_open TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'Require several cards to open (DoorNMultiCardOpenDoor)',
+  unlock_seconds TINYINT UNSIGNED NULL COMMENT 'How long the door unlocks for, in seconds (DoorN Drivertime, 1-254), NULL = default 5',
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
 );

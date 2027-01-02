@@ -33,9 +33,8 @@ function zktecoDriver(device, call = defaultCall) {
     // receivedAt (ms since epoch): when AXSYS got the request; the adapter's hold runs from then.
     unlock:          ({ doorNumber, seconds = 5, receivedAt, timeoutMs = UNLOCK_TIMEOUT_MS }) =>
       post('/unlock', { doorNumber, seconds, ...(receivedAt != null ? { receivedAt } : {}) }, timeoutMs),
-    // open=false → secure; open=true with tz 1 → held open 24/7, tz N → held open in time zone N.
-    setDoorMode:     ({ doorNumber, open, tz })    => post('/door-mode', { doorNumber, open: !!open, tz }),
     getDoorMode:     ({ doorNumber })              => get('/door-mode', { doorNumber }),
+    // options: lib/doorOptions (everything set for the door; the adapter's baseline fills in the rest).
     setDoorOptions:  ({ doorNumber, options })     => post('/door-options', { doorNumber, options }),
     setBoardOptions: options                       => post('/board-options', { options }),
 

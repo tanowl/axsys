@@ -308,6 +308,7 @@ async function applyMigrations() {
     ['apb_timeout', 'SMALLINT UNSIGNED NOT NULL DEFAULT 0'],
     ['first_card_open', 'TINYINT(1) NOT NULL DEFAULT 0'],
     ['multi_card_open', 'TINYINT(1) NOT NULL DEFAULT 0'],
+    ['unlock_seconds', 'TINYINT UNSIGNED NULL'],
   ]) {
     if (!doorCols.has(col)) {
       await pool.query(`ALTER TABLE doors ADD COLUMN ${col} ${ddl}`);

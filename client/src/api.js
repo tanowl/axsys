@@ -165,8 +165,8 @@ export const doors = {
   create: (data)      => post('/doors', data),
   update: (id, data)  => put(`/doors/${id}`, data),
   delete: (id)        => del(`/doors/${id}`),
-  // Remote open a door relay (seconds, default 5).
-  unlock: (id, seconds = 5) => post(`/doors/${id}/unlock`, { seconds }),
+  // Remote open a door relay for `seconds`, or the door's own unlock time when omitted.
+  unlock: (id, seconds) => post(`/doors/${id}/unlock`, { seconds }),
   // Set a door's keep-open state on the board.
   //   open=false → secure; open=true, tz omitted/1 → continuous (24/7);
   //   open=true, tz=scheduleId → intraday window (reverts outside it).

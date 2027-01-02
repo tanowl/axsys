@@ -35,6 +35,8 @@
 //
 // Off unless MQTT_URL is set. See docs/UNLOCKR.md.
 
+const { unlockSeconds } = require('./doorOptions');
+
 const DEFAULT_PREFIX = 'axsys';
 
 // "1-3, 9, 12-16" → Set {1,2,3,9,12,13,14,15,16}. Bad parts are an error, not skipped.
@@ -127,7 +129,7 @@ function makeHandler(deps, cfg) {
     };
     let result;
     try {
-      result = await board.unlock({ doorNumber: door.door_number, doorName: door.name, seconds: cfg.seconds, receivedAt: t });
+      result = await board.unlock({ doorNumber: door.door_number, doorName: door.name, seconds: unlockSeconds(door, cfg.seconds), receivedAt: t });
     } catch (err) {
       return fail(`controller unreachable (${err.message})`);
     }

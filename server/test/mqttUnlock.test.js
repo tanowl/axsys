@@ -190,3 +190,9 @@ test('ping: retained ignored, a repeat gets the previous reply without a new che
   assert.strictEqual(checks, 2);
   assert.deepStrictEqual(s.sent.map(x => x[1]), ['ON', 'ON', 'ON']);
 });
+
+test('a door with its own unlock time uses it instead of MQTT_UNLOCK_SECONDS', async () => {
+  const s = setup({ loadDoor: async id => ({ ...DOORS[id], unlock_seconds: 20 }) });
+  await s.handle('axsys/door/9/open', Buffer.from('ON'));
+  assert.equal(s.unlocks[0].seconds, 20);
+});

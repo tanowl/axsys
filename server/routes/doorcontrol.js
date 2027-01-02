@@ -7,13 +7,13 @@ const { forDoor, mqttStates } = require('../lib/drivers');
 const { supports }    = require('../lib/boardTypes');
 const { loadDoor }    = require('../lib/lookups');
 const { isFullTimeSchedule } = require('./settings');
+const { doorOptions, unlockSeconds } = require('../lib/doorOptions');
 
 // POST /api/doors/:id/unlock
-// Body: { seconds?: number } — remote open duration (defaults to 5s). An
-// operator-supplied timer enables "extended / timed open" on C3 boards.
+// Body: { seconds?: number } — remote open duration (defaults to the door's
+// own unlock time). An operator-supplied timer enables "extended / timed open" on C3 boards.
 router.post('/:id/unlock', requireAuth, async (req, res) => {
   const doorId = req.params.id;
-  const seconds = Number(req.body?.seconds) || 5;
 
   try {
     const door = await loadDoor(doorId);
@@ -21,11 +21,13 @@ router.post('/:id/unlock', requireAuth, async (req, res) => {
     const board = forDoor(door);
     if (!board) return res.status(422).json({ error: `${door.name} has no controller AXSYS can open it with` });
 
+    const normal = unlockSeconds(door);
+    const seconds = Number(req.body?.seconds) || normal;
     // ZKTeco boards open by port number, MQTT relays by door name.
     const result = await board.unlock({ doorNumber: door.door_number, doorName: door.name, seconds });
 
     if (result.status === 200) {
-      await audit(req, 'Remote unlock', `${door.name} (id:${doorId})${seconds > 5 ? ` · ${seconds}s timed open` : ''}`);
+      await audit(req, 'Remote unlock', `${door.name} (id:${doorId})${seconds > normal ? ` · ${seconds}s timed open` : ''}`);
       res.json({ ok: true, door: door.name, seconds });
     } else {
       res.status(result.status).json(result.body);
@@ -61,7 +63,6 @@ router.post('/:id/mode', requireAuth, requireAdmin, async (req, res) => {
     }
     const doorNumber = door.door_number;
 
-    let result;
     if (open && tz && tz !== 1) {
       // Intraday: the board's timezone table must already hold the definition
       // for schedule N (24/7 is built-in timezone 1, which needs no write).
@@ -73,10 +74,8 @@ router.post('/:id/mode', requireAuth, requireAdmin, async (req, res) => {
           return res.status(tzRes.status).json(tzRes.body || { error: 'Timezone programming failed on the board' });
         }
       }
-      result = await board.setDoorMode({ doorNumber, open: true, tz });
-    } else {
-      result = await board.setDoorMode({ doorNumber, open, tz: open ? (tz || 1) : 0 });
     }
+    const result = await board.setDoorOptions({ doorNumber, options: doorOptions(door, { keepOpen: open ? (tz || 1) : 0 }) });
 
     if (result.status === 200) {
       const keepTz = (open && tz && tz !== 1) ? tz : null;

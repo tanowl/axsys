@@ -44,6 +44,7 @@ const record = adapter => async (p, body, method = 'POST', timeoutMs) => {
   adapterCalls.push({ adapter, path: p, body, method, timeoutMs });
   return adapterReply({ adapter, path: p, body, method });
 };
+stub('lib/syncApply', { requestSync: () => {} });
 stub('adapterClient', { zkCall: record('zk'), mqttCall: record('mqtt'), callAdapter: async () => { throw new Error('use lib/drivers'); } });
 
 let server, base;
@@ -53,6 +54,7 @@ before(async () => {
   app.use(express.json());
   app.use('/api/devices', require('../routes/devices'));
   app.use('/api/doors', require('../routes/doorcontrol'));
+  app.use('/api/doors', require('../routes/doors'));
   server = http.createServer(app);
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}/api`;
@@ -107,14 +109,48 @@ test('an adapter error is passed through', async () => {
 test('intraday keep-open writes the time zone first, then the door mode', async () => {
   const r = await call('POST', '/doors/10/mode', { open: true, tz: 5 });
   assert.equal(r.status, 200);
-  assert.deepEqual(adapterCalls.map(c => c.path), ['/timezone', '/door-mode']);
+  assert.deepEqual(adapterCalls.map(c => c.path), ['/timezone', '/door-options']);
   assert.equal(adapterCalls[0].body.timezoneId, 5);
-  assert.deepEqual(adapterCalls[1].body, { controllerSn: 'Gate', controllerIp: '10.0.0.5', doorNumber: 2, open: true, tz: 5 });
+  assert.deepEqual(adapterCalls[1].body, { controllerSn: 'Gate', controllerIp: '10.0.0.5', doorNumber: 2, options: { Door2Drivertime: 5, Door2VerifyType: 4, Door2InTimeAPB: 0, Door2KeepOpenTimeZone: 5 } });
 });
 
-test('secure a door: door mode tz 0', async () => {
+test('securing or opening a door keeps its other settings', async () => {
+  Object.assign(doors.get(10), { unlock_seconds: 20, keep_open: 1, keep_open_tz: 5, apb_timeout: 30, first_card_open: 1 });
   await call('POST', '/doors/10/mode', { open: false });
-  assert.deepEqual(adapterCalls[0].body, { controllerSn: 'Gate', controllerIp: '10.0.0.5', doorNumber: 2, open: false, tz: 0 });
+  await call('POST', '/doors/10/mode', { open: true });
+  const rest = { Door2Drivertime: 20, Door2VerifyType: 4, Door2InTimeAPB: 30, Door2FirstCardOpenDoor: 1 };
+  assert.deepEqual(adapterCalls.map(c => c.body.options), [{ ...rest, Door2KeepOpenTimeZone: 0 }, { ...rest, Door2KeepOpenTimeZone: 1 }]);
+});
+
+test('unlock uses the door\'s own time unless one is given', async () => {
+  doors.get(10).unlock_seconds = 20;
+  doors.get(20).unlock_seconds = 8;
+  await call('POST', '/doors/10/unlock', {});
+  await call('POST', '/doors/10/unlock', { seconds: 3 });
+  await call('POST', '/doors/20/unlock', {});
+  assert.deepEqual(adapterCalls.map(c => c.body.seconds), [20, 3, 8]);
+});
+
+test('editing a door sends every setting and reports whether the board took them', async () => {
+  Object.assign(doors.get(10), { unlock_seconds: 20, keep_open: 1, keep_open_tz: null });
+  const ok = await call('PUT', '/doors/10', { name: 'Front gate', device_id: 1, door_number: 2, unlock_seconds: 20 });
+  assert.deepEqual(ok.body, { ok: true, board: { ok: true } });
+  assert.deepEqual(adapterCalls[0].body.options, { Door2Drivertime: 20, Door2VerifyType: 4, Door2InTimeAPB: 0,
+    Door2KeepOpenTimeZone: 1, Door2FirstCardOpenDoor: 0, Door2MultiCardOpenDoor: 0 });
+  adapterReply = () => ({ status: 503, body: { error: 'Controller Gate not connected' } });
+  const off = await call('PUT', '/doors/10', { name: 'Front gate', device_id: 1, door_number: 2, unlock_seconds: 20 });
+  assert.equal(off.status, 200);
+  assert.deepEqual(off.body.board, { ok: false, error: 'Controller Gate not connected' });
+  const mqtt = await call('PUT', '/doors/20', { name: 'Pool', device_id: 2, door_number: 1, unlock_seconds: 8 });
+  assert.equal(mqtt.body.board, null);
+});
+
+test('a bad unlock time is refused and nothing is sent', async () => {
+  for (const unlock_seconds of [0, 255, -1, 2.5, 'abc', true]) {
+    assert.equal((await call('PUT', '/doors/10', { name: 'x', device_id: 1, door_number: 2, unlock_seconds })).status, 400, String(unlock_seconds));
+    assert.equal((await call('POST', '/doors', { name: 'x', device_id: 1, unlock_seconds })).status, 400, String(unlock_seconds));
+  }
+  assert.equal(adapterCalls.length, 0);
 });
 
 test('keep-open on an MQTT door is refused without calling an adapter', async () => {

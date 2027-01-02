@@ -93,7 +93,7 @@ doors, so re-adding a board gives its doors new ids. `axsys` is the default pref
    MQTT_USERNAME=axsys
    MQTT_PASSWORD=...
    MQTT_UNLOCK_DOORS=1-4,9-16      # ids and ranges
-   # MQTT_UNLOCK_SECONDS=5         relay time per open
+   # MQTT_UNLOCK_SECONDS=5         relay time for doors with no Unlock time of their own
    ```
 
    `docker-compose.yml` maps `host.docker.internal` to the host for the API. The log
