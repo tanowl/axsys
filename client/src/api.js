@@ -159,6 +159,17 @@ export const devices = {
   syncLog:   (id)     => get(`/devices/${id}/sync/log`),
 };
 
+// ── Board setup (find a controller, set its address) ──────────
+export const boardSetup = {
+  status:    ()             => get('/board-setup/status'),
+  find:      ()             => post('/board-setup/find', {}),
+  identify:  (ip, password) => post('/board-setup/identify', { ip, password }),
+  address:   (data)         => post('/board-setup/address', data),
+  back:      (ip, mac)      => post('/board-setup/back', { ip, mac }),
+  assign:    (data)         => post('/board-setup/assign', data),
+  connected: (ip)           => post('/board-setup/connected', { ip }),
+};
+
 // ── Doors ─────────────────────────────────────────────────────
 export const doors = {
   list:   ()          => get('/doors'),

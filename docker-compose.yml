@@ -194,6 +194,9 @@ services:
       ZK_RECYCLE_AFTER_MS: ${ZK_RECYCLE_AFTER_MS:-3000000}
       # true = never write to the boards (cards, doors, schedules); door open and monitoring still work
       ADAPTER_READ_ONLY: ${ADAPTER_READ_ONLY:-false}
+    volumes:
+      # Addresses set on the Board setup page (only used with ADAPTER_BOARDS=env-only)
+      - zkdata:/data
     depends_on:
       api:
         condition: service_healthy
@@ -207,3 +210,4 @@ services:
 
 volumes:
   dbdata:
+  zkdata:

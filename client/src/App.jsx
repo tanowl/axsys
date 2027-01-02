@@ -15,6 +15,7 @@ import GroupsScreen     from './pages/GroupsScreen.jsx';
 import { SchedulesScreen } from './pages/SchedulesScreen.jsx';
 import { DevicesScreen } from './pages/DevicesScreen.jsx';
 import { ReadersScreen } from './pages/ReadersScreen.jsx';
+import { BoardSetupScreen } from './pages/BoardSetupScreen.jsx';
 import { SystemScreen } from './pages/SystemScreen.jsx';
 import { UserManagementScreen } from './pages/UserManagementScreen.jsx';
 
@@ -32,6 +33,7 @@ const TABS = [
   { key:'system',  label:'System',    icon:'ti-database',   items:[
       { key:'devices', label:'Devices & Doors' },
       { key:'readers', label:'Readers'          },
+      { key:'boardsetup', label:'Board setup', admin:true },
       { key:'system',  label:'System',        admin:true },
       { key:'users',   label:'User Management', admin:true },
   ] },
@@ -111,6 +113,7 @@ function InnerApp() {
     groups:    <ErrorBoundary><GroupsScreen/></ErrorBoundary>,
     schedules: <ErrorBoundary><SchedulesScreen/></ErrorBoundary>,
     devices:   <ErrorBoundary><DevicesScreen/></ErrorBoundary>,
+    boardsetup: <ErrorBoundary>{isAdmin && <BoardSetupScreen/>}</ErrorBoundary>,
     readers:   <ErrorBoundary><ReadersScreen/></ErrorBoundary>,
     reports:   <ErrorBoundary><ReportsScreen persons={persons} devices={devices} schedules={schedules}/></ErrorBoundary>,
     users:     <ErrorBoundary><UserManagementScreen/></ErrorBoundary>,

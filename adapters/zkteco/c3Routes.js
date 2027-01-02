@@ -10,12 +10,22 @@
 
 const { C3Controller, KNOWN_PARAMS, DOOR_PARAMS } = require('./c3');
 const { waitConnected } = require('./controlServer');
+const { readIdentity, changeAddress } = require('./boardAddress');
 
 const ok = done => [done ? 200 : 400, { ok: done }];
 
 // syncHistory(board, mode, attempts): the stored-log pull, from index.js. boards(): every controller.
-function c3Routes({ syncHistory, boards = () => [] }) {
+// moveBoard(serial, ip): start using a board's new address, from index.js.
+function c3Routes({ syncHistory, boards = () => [], moveBoard = async () => ({ followed: false }) }) {
   return {
+    // ── Board address (Board setup page; boardAddress.js) ──
+    'GET /identity': { board: true, connected: true, run: async c => [200, await readIdentity(c)] },
+    // Store a new address on a connected board { serial, ip, mask, gateway }; used after its restart.
+    'POST /address': { board: true, connected: true, write: true, errorStatus: 502, run: async (c, p) =>
+      [200, await changeAddress(c, { serial: p.serial, ip: p.ip, mask: p.mask, gateway: p.gateway })] },
+    // AXSYS has recorded this board at a new address: connect to it there. { serial, ip }
+    'POST /moved': { run: async (_c, p) => [200, await moveBoard(String(p.serial || ''), String(p.ip || ''))] },
+
     // ── Board clock ──
     // Set one board's clock (controllerIp / controllerSn) or, with neither, every board one at a
     // time. Answers { results: [{ board, ok, before, after, error? }] }, drift in seconds

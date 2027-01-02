@@ -49,6 +49,11 @@ function zktecoDriver(device, call = defaultCall) {
     writeTimezone: ({ timezoneId, days }) => post('/timezone', { timezoneId, days }),
     readTimezones: () => get('/timezones', {}, READ_TIMEOUT_MS),
 
+    // ── The board itself ──
+    readIdentity:  () => get('/identity', {}, 30000),          // { serial, model, firmware, doors, ip, mask, gateway }
+    changeAddress: to => post('/address', to, 30000),          // { serial, ip, mask, gateway }: stored now, used after a restart
+    moved:         ({ serial }) => post('/moved', { serial, ip: device.ip }),   // AXSYS has recorded it here: connect here
+
     // ── Whole board ──
     wipe: () => post('/clear', {}, WIPE_TIMEOUT_MS),
   };
