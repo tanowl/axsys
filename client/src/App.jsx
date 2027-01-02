@@ -76,13 +76,13 @@ function InnerApp() {
 
   const [twoFactorOpen, setTwoFactorOpen] = useState(false);
 
-  // Controllers that have been offline for a while (checked every 30 s).
+  // Controllers that are offline (checked as often as the Devices list refreshes).
   const [downDevices, setDownDevices] = useState([]);
   useEffect(() => {
     let on = true;
     const load = () => devicesApi.alerts().then(d => { if (on) setDownDevices(Array.isArray(d) ? d : []); }).catch(() => {});
     load();
-    const t = setInterval(load, 30000);
+    const t = setInterval(load, 10000);
     return () => { on = false; clearInterval(t); };
   }, []);
 

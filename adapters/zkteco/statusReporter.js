@@ -8,13 +8,13 @@
 // (e.g. "online" from before the board was unplugged).
 //
 //   online   → posted once the board has stayed up for churnMs
-//   offline  → posted once it has stayed down for churnMs; a blip shorter than churnMs
-//              after a stable online period is dropped entirely: no Offline, and no second
-//              Online either (AXSYS never heard it go offline). The hourly session end on
+//   offline  → posted once it has stayed down for churnMs, however briefly it was up before
+//              that (a board that reconnects for a moment and then dies must not stay "online").
+//              A drop shorter than churnMs posts nothing: no Offline, and no second Online
+//              either (AXSYS never heard it go offline). The hourly session end on
 //              variant B boards used to post a fresh System Online every hour.
-function statusReporter({ post, churnMs = 60000, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout }) {
+function statusReporter({ post, churnMs = 60000, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let online = null;          // null = not known yet (adapter just started)
-  let stableSince = now();    // when the current state began
   let pending = null;         // event type awaiting the stable window
   let reported = null;        // last event type actually posted
   let timer = null;
@@ -30,18 +30,18 @@ function statusReporter({ post, churnMs = 60000, now = () => Date.now(), setTime
     markOnline() {
       if (online === true) return;
       online = true;
-      stableSince = now();
       if (reported === 'System Online') { clear(); pending = null; return; }   // back before Offline was posted
       schedule('System Online');
     },
     markOffline() {
       if (online === false) return;
-      const wasOnline = online === true;
       online = false;
-      if (wasOnline && now() - stableSince < churnMs) { clear(); pending = null; return; }   // brief blip
-      stableSince = now();
+      if (reported === 'System Offline') { clear(); pending = null; return; }  // up too briefly for AXSYS to have heard
       schedule('System Offline');
     },
+    // AXSYS has just been given a status from elsewhere (Board setup): report the next change, even
+    // one that repeats the last report.
+    forget() { reported = null; },
     get state() { return online; },
     stop: clear,
   };

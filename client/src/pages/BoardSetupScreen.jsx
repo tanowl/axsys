@@ -14,6 +14,15 @@ const Step = ({ n, title, children, innerRef, highlight }) => (
   </div>
 );
 
+// "Please wait" with a spinning wheel, for the steps that take a while.
+const Wait = ({ children }) => (
+  <div role="status" style={{ display:'flex', alignItems:'center', gap:10, marginTop:12, padding:'10px 12px', borderRadius:8, background:'var(--indigo-light)', fontSize:13.5 }}>
+    <i className="ti ti-loader-2" style={{ fontSize:20, color:'var(--indigo)', animation:'spin 1s linear infinite' }}/>
+    <div>{children}</div>
+    <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+  </div>
+);
+
 /* ── Board setup ─────────────────────────────────────────────────
    Find a controller on the network, give it an address, make it an AXSYS device, then hand over to
    Replace board on Devices & Doors. Each step can also be the last: a board that already has the
@@ -149,7 +158,9 @@ export function BoardSetupScreen() {
             <div className="field" style={{ margin:0 }}><label htmlFor="bs-pw">Board password (if it has one)</label><input id="bs-pw" type="password" autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)}/></div>
           </div>
           <div style={hint}>This server is {status.network?.ip}. A new or reset board starts at {status.factoryIp}. Connect one new board at a time.</div>
-          {found && (found.boards.length ? (
+          {busy === 'find' && <Wait><b>Please wait.</b> Looking for boards on the network…</Wait>}
+          {busy.startsWith('read ') && <Wait><b>Please wait.</b> Reading the board at {busy.slice(5)}…</Wait>}
+          {found && busy !== 'find' && (found.boards.length ? (
             <table style={{ marginTop:12 }}><thead><tr><th>Address</th><th>Hardware address</th><th>In AXSYS</th><th style={{ width:120 }}/></tr></thead>
               <tbody>{found.boards.map(b => (
                 <tr key={b.ip + b.mac}>
@@ -175,19 +186,20 @@ export function BoardSetupScreen() {
             {!waiting && !ready && <button className="primary" disabled={!!busy || !to.ip || to.ip === board.at} onClick={send}>{busy === 'send' ? 'Sending…' : 'Send to board'}</button>}
             {!waiting && !ready && board.at !== status.factoryIp && <button disabled={!!busy} onClick={() => setReady(board.at)}>Keep {board.at}</button>}
           </div>
+          {busy === 'send' && <Wait><b>Please wait.</b> Sending the new address and checking the board has stored it…</Wait>}
           {!waiting && !ready && deviceAtTo && to.ip !== board.at && <div style={hint}>{to.ip} is {deviceAtTo.name}'s address in AXSYS. That's right if this board replaces it.</div>}
         </Step>}
 
         {waiting && <Step n="3" title="Restart the board">
           {ready ? <div style={{ color:'var(--emerald)', fontWeight:600 }}><i className="ti ti-circle-check" style={{ marginRight:6 }}/>The board is back at {ready}.</div> : <>
             <div>The board has stored its new address. <b>Unplug its power for 10 seconds, then plug it back in.</b> Leave the network cable connected.</div>
-            <div style={hint}>Watching for it at {waiting.ip}…</div>
+            <Wait><b>Please wait.</b> Watching for the board at {waiting.ip}. It can take a minute or two to start up, and this page carries on by itself.</Wait>
             {slow && <div style={{ ...hint, color:'var(--rose)' }}>It hasn't appeared after 3 minutes. Check its power and network lights. If it is still at its old address, press Find boards and send the address again.</div>}
           </>}
         </Step>}
 
         {ready && <Step n="4" title={done ? 'Which device is it?' : 'Last step: which device is it?'} innerRef={lastStep} highlight={!done}>
-          {!done ? <div style={{ display:'flex', gap:8, alignItems:'flex-end', flexWrap:'wrap' }}>
+          {!done ? <><div style={{ display:'flex', gap:8, alignItems:'flex-end', flexWrap:'wrap' }}>
             <div className="field" style={{ margin:0, minWidth:260 }}><label htmlFor="bs-target">AXSYS device</label>
               <select id="bs-target" value={target} onChange={e => setTarget(e.target.value)}>
                 <option value="">Choose…</option>
@@ -196,16 +208,17 @@ export function BoardSetupScreen() {
               </select></div>
             {target === 'new' && <div className="field" style={{ margin:0 }}><label htmlFor="bs-name">Name</label><input id="bs-name" value={newName} onChange={e => setNewName(e.target.value)} placeholder="e.g. Pool gates"/></div>}
             <button className="primary" disabled={!!busy || !target || (target === 'new' && !newName.trim())} onClick={assign}>{busy === 'assign' ? 'Checking the board…' : 'Save'}</button>
-          </div> : <>
+          </div>
+          {busy === 'assign' && <Wait><b>Please wait.</b> Checking it is the right board and saving it…</Wait>}</> : <>
             <div style={{ fontWeight:600 }}>{done.name} is now board {board.serial} at {ready}.</div>
             {done.warning && <div style={{ ...hint, color:'var(--rose)' }}>{done.warning}</div>}
             {!done.followed ? <div style={{ ...hint, color:'var(--rose)' }}>AXSYS won't connect to it from here: {done.reason}.</div>
               : connected ? <div style={{ marginTop:10 }}>
-                  <div style={{ color:'var(--emerald)', marginBottom:10 }}><i className="ti ti-circle-check" style={{ marginRight:6 }}/>AXSYS is connected to it.</div>
+                  <div style={{ color:'var(--emerald)', marginBottom:10 }}><i className="ti ti-circle-check" style={{ marginRight:6 }}/>AXSYS is connected to it, and it shows as online.</div>
                   <button className="primary" onClick={openReplace}>Load its cards and settings…</button>
                   <div style={hint}>Opens Replace board, which writes the cards, schedules and door settings AXSYS has for {done.name}. {target === 'new' && 'Add its doors first.'}</div>
                 </div>
-              : <div style={hint}>Connecting. This usually takes less than a minute…</div>}
+              : <Wait><b>Please wait.</b> AXSYS is connecting to the board. This usually takes less than a minute…</Wait>}
           </>}
         </Step>}
       </>}

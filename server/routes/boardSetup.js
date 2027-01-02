@@ -126,6 +126,13 @@ router.post('/assign', handle(async req => {
     warning: dev && id.doors && id.doors < dev.door_count ? `This board has ${id.doors} door(s) but ${dev.name} has ${dev.door_count}.` : null };
 }));
 
-router.post('/connected', handle(async req => ({ connected: !!(await adapterBoard(String(req.body.ip || '')))?.connected })));
+// Is AXSYS connected to it? Then show it online straight away: the driver only reports that after a
+// steady minute, and reports it offline if it doesn't last.
+router.post('/connected', handle(async req => {
+  const ip = String(req.body.ip || '');
+  const connected = !!(await adapterBoard(ip))?.connected;
+  if (connected) await execute("UPDATE devices SET status='online', status_since=UTC_TIMESTAMP(), updated_at=CURRENT_TIMESTAMP WHERE ip=? AND status<>'online'", [ip]);
+  return { connected };
+}));
 
 module.exports = router;

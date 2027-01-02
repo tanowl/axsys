@@ -436,7 +436,7 @@ export function DevicesScreen() {
         </div>
         <div className="grid2">
           <div className="field"><label htmlFor="device-door-count">Door Count</label><select id="device-door-count" name="door_count" value={f.door_count} onChange={e=>setF({...f,door_count:parseInt(e.target.value)})}>{[1,2,4].map(n=><option key={n} value={n}>{n}</option>)}</select></div>
-          <div className="field"><label htmlFor="device-status">Status</label><select id="device-status" name="status" value={f.status} onChange={e=>setF({...f,status:e.target.value})}><option value="online">Online</option><option value="offline">Offline</option></select></div>
+          {!bt.supports(f.type,'replace') && <div className="field"><label htmlFor="device-status">Status</label><select id="device-status" name="status" value={f.status} onChange={e=>setF({...f,status:e.target.value})}><option value="online">Online</option><option value="offline">Offline</option></select></div>}
         </div>
         <div style={{fontWeight:700,fontSize:13.5,textTransform:'uppercase',letterSpacing:.5,color:'var(--slate-800)',margin:'16px 0 8px'}}>Wiegand</div>
         <div className="grid2">

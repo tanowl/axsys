@@ -12,6 +12,7 @@ const devices = new Map();   // id → devices row
 const doors   = new Map();   // id → doors row (device_id)
 const schedules = new Map(); // id → { id, days }
 const adapterCalls = [];
+const executed = [];
 let adapterReply = () => ({ status: 200, body: { ok: true } });
 
 function fakeQuery(sql, params = []) {
@@ -22,7 +23,7 @@ function fakeQuery(sql, params = []) {
     const dev = devices.get(d.device_id) || {};
     return [{ ...d, device_name: dev.name ?? null, device_ip: dev.ip ?? null, device_type: dev.type ?? null }];
   }
-  if (/FROM devices WHERE id = \?/.test(s)) {
+  if (/FROM devices WHERE id ?= ?\?/.test(s)) {
     const dev = devices.get(Number(params[0]));
     return dev ? [{ ...dev }] : [];
   }
@@ -37,7 +38,7 @@ function stub(rel, exports) {
   const file = require.resolve(path.join('..', rel));
   require.cache[file] = { id: file, filename: file, loaded: true, exports };
 }
-stub('db', { query: async (...a) => fakeQuery(...a), execute: async () => ({ affectedRows: 1, insertId: 1 }), transaction: async fn => fn({}), pool: { end: async () => {} } });
+stub('db', { query: async (...a) => fakeQuery(...a), execute: async (sql, p) => { executed.push([sql.replace(/\s+/g, ' '), p]); return { affectedRows: 1, insertId: 1 }; }, transaction: async fn => fn({}), pool: { end: async () => {} } });
 stub('middleware/auth', { requireAuth: (req, _res, next) => { req.user = { id: 1, username: 'test', role: 'Admin' }; next(); }, requireAdmin: (_q, _s, n) => n(), signToken: () => '', SECRET: 'x' });
 stub('middleware/audit', { audit: async () => {} });
 const record = adapter => async (p, body, method = 'POST', timeoutMs) => {
@@ -198,4 +199,12 @@ test('board-only actions are refused for MQTT and OSDP devices', async () => {
 test('a new device must be a supported model', async () => {
   assert.equal((await call('POST', '/devices', { name: 'X', ip: '1.2.3.4', type: 'OSDP' })).status, 400);
   assert.equal((await call('POST', '/devices', { name: 'X', ip: '1.2.3.4', type: 'C3-999' })).status, 400);
+});
+
+test('editing a board keeps its real status; an MQTT device takes the one given', async () => {
+  devices.get(1).status = 'online'; devices.get(2).status = 'online';
+  executed.length = 0;
+  await call('PUT', '/devices/1', { name: 'Gate', ip: '10.0.0.5', type: 'C3-200', door_count: 2, status: 'offline' });
+  await call('PUT', '/devices/2', { name: 'Pool relay', ip: 'mqtt://x', type: 'MQTT', door_count: 1, status: 'offline' });
+  assert.deepEqual(executed.filter(e => e[0].startsWith('UPDATE devices SET name')).map(e => e[1][4]), ['online', 'offline']);
 });

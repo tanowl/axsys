@@ -92,3 +92,10 @@ test('back only counts the same board', async () => {
   assert.deepEqual((await call('/back', { ip: '192.168.0.60', mac: 'm9' }))[1], { back: false });
   assert.deepEqual((await call('/back', { ip: '192.168.0.60' }))[1], { back: false });
 });
+
+test('a connected board is shown online straight away, an unconnected one is left alone', async () => {
+  assert.deepEqual((await call('/connected', { ip: '192.168.0.201' }))[1], { connected: false });
+  assert.equal(writes.length, 0);
+  assert.deepEqual((await call('/connected', { ip: '192.168.0.50' }))[1], { connected: true });
+  assert.deepEqual(writes, [['UPDATE', ['192.168.0.50']]]);
+});

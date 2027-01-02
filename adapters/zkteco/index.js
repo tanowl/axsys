@@ -629,6 +629,7 @@ function startController(cfg) {
   };
   watch();
 
+  controller.forgetStatus = () => status.forget();
   controller.stopAdapter = () => {
     stopped = true;
     clearRecycle();
@@ -714,7 +715,8 @@ async function reconcileControllers() {
 // table, so follow it now instead of within the minute. In env-only mode the table is ignored: only
 // a board already in CONTROLLERS, matched by serial, is moved (addressBook.js).
 async function moveBoard(serial, ip) {
-  if (!BOARDS_ENV_ONLY) { await reconcileControllers(); return { followed: true }; }
+  const forget = () => { for (const c of controllers.values()) if (c.ip === ip && c.forgetStatus) c.forgetStatus(); };
+  if (!BOARDS_ENV_ONLY) { await reconcileControllers(); forget(); return { followed: true }; }
   const env = parseControllers(process.env.CONTROLLERS);
   if (!isPrivate(ip) || !addressBook.setAddress(ADDRESS_FILE, env, serial, ip)) {
     return { followed: false, reason: `this machine only connects to the boards listed in CONTROLLERS, and ${serial || 'this board'} is not one of them` };
@@ -728,6 +730,7 @@ async function moveBoard(serial, ip) {
     controllers.delete(entry.name);
     startController(cfg); runningCfg.set(entry.name, { cfg, source: 'env' });
   }
+  forget();
   return { followed: true };
 }
 

@@ -86,3 +86,27 @@ test('back online after a reported outage posts Online again', () => {
   r.markOnline(); advance(90000);
   assert.deepEqual(posted, ['60s System Online', '180s System Offline', '270s System Online']);
 });
+
+test('a board that comes back for a moment and then dies is reported offline, once', () => {
+  let fire = null; const posts = [];
+  const r = statusReporter({ post: t => posts.push(t), setTimer: fn => { fire = fn; return 1; }, clearTimer: () => { fire = null; } });
+  r.markOnline(); fire();                                   // stable online
+  r.markOffline(); r.markOnline(); r.markOffline();          // a blip, then gone for good
+  assert.ok(fire, 'an offline report is waiting'); fire();
+  assert.deepEqual(posts, ['System Online', 'System Offline']);
+  fire = null;
+  r.markOnline(); r.markOffline();                           // up for a moment only
+  assert.equal(fire, null);
+  assert.equal(posts.length, 2, 'not reported offline twice');
+  r.markOnline(); fire();
+  assert.equal(posts.at(-1), 'System Online');
+});
+
+test('after forget(), a board already reported offline is reported offline again if it drops', () => {
+  let fire = null; const posts = [];
+  const r = statusReporter({ post: t => posts.push(t), setTimer: fn => { fire = fn; return 1; }, clearTimer: () => { fire = null; } });
+  r.markOffline(); fire(); fire = null;
+  r.markOnline(); r.forget(); r.markOffline();
+  assert.ok(fire); fire();
+  assert.deepEqual(posts, ['System Offline', 'System Offline']);
+});
