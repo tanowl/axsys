@@ -10,6 +10,7 @@ import {
 import { useApi, useMutation } from '../hooks/useApi.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { Modal, LoadingSpinner, ErrorBanner, ConnectionStatus } from '../components/shared.jsx';
+import { loadPending } from '../lib/boardSetupPending.js';
 import DoorActionsModal from '../components/DoorActionsModal.jsx';
 import { useBoardTypes } from '../lib/boardTypes.js';
 import { summarizeDays } from '../lib/scheduleSummary.js';
@@ -140,6 +141,7 @@ export function DevicesScreen() {
   const [clearBoard, { loading: clearing }] = useMutation();
   const [replaceBoard, { loading: replacing }] = useMutation();
   const [replaceReport, setReplaceReport] = useState(null); // per-step report from POST /replace
+  const [setupPending] = useState(loadPending);               // a board left unfinished on Board setup
   const [notice, setNotice] = useState('');                  // success message shown above the device list
   const [delAsk, setDelAsk] = useState(null);                // delete preview for the device being deleted
   const [delId, setDelId] = useState(null);
@@ -276,6 +278,15 @@ export function DevicesScreen() {
   // configured exactly like the one it replaces. Optional clear-first.
   // Opens the Replace board dialog; runReplace does the work once the operator picks how.
   const handleReplace = d => { setReplaceAsk(d); setReplaceWipe(true); };
+  // Board setup hands over here once a board is connected: open the dialog for that device.
+  useEffect(() => {
+    let id = null;
+    try { id = sessionStorage.getItem('axsys_replace_board'); } catch (_) {}
+    const d = id && devices.find(x => Number(x.id) === Number(id));
+    if (!d) return;
+    sessionStorage.removeItem('axsys_replace_board');
+    handleReplace(d);
+  }, [devices]); // eslint-disable-line react-hooks/exhaustive-deps
   // The server runs it as a background job (a wipe-and-load can take minutes); poll it for progress.
   const runReplace = async () => {
     const d = replaceAsk;
@@ -340,6 +351,7 @@ export function DevicesScreen() {
       </div>
       <ErrorBanner error={error} onRetry={refetch}/>
       {deleteError && <div className="error-banner" style={{marginBottom:16}}><i className="ti ti-alert-circle"/>{deleteError}<button className="xs ghost" style={{marginLeft:'auto'}} onClick={()=>setDeleteError('')}>×</button></div>}
+      {isAdmin && setupPending && <div className="error-banner" style={{marginBottom:16}}><i className="ti ti-alert-triangle"/><span><b>Board setup isn't finished.</b> Board {setupPending.serial} at {setupPending.ip} still needs to be saved as a device.</span><button className="sm" style={{marginLeft:'auto'}} onClick={()=>{window.location.hash='#/boardsetup';}}>Finish it</button></div>}
       {notice && <div className="success-banner" style={{marginBottom:16}}><i className="ti ti-circle-check"/>{notice}<button className="xs ghost" style={{marginLeft:'auto'}} onClick={()=>setNotice('')}>×</button></div>}
       <div className="card" style={{marginBottom:20}}>
         <TableCount t={devTT} noun="devices"/>
@@ -418,12 +430,13 @@ export function DevicesScreen() {
       {devModal&&<Modal title={f.id?'Edit Device':'Add Device'} onClose={()=>setDevModal(false)} wide>
         <div className="field"><label htmlFor="device-name">Device Name</label><input id="device-name" name="name" value={f.name} onChange={e=>setF({...f,name:e.target.value})}/></div>
         <div className="grid2">
-          <div className="field"><label htmlFor="device-ip">IP / Connection</label><input id="device-ip" name="ip" value={f.ip} onChange={e=>setF({...f,ip:e.target.value})} placeholder="192.168.x.x or mqtt://..."/></div>
+          <div className="field"><label htmlFor="device-ip">IP / Connection</label><input id="device-ip" name="ip" value={f.ip} onChange={e=>setF({...f,ip:e.target.value})} placeholder="192.168.x.x or mqtt://..."/>
+            {bt.supports(f.type,'replace') && <div style={{fontSize:12,color:'var(--slate-400)',marginTop:4}}>Where AXSYS looks for the board. This doesn't change the board: use System → Board setup for that.</div>}</div>
           <div className="field"><label htmlFor="device-type">Type</label><select id="device-type" name="type" value={f.type} onChange={e=>{const t=e.target.value;setF({...f,type:t,...(f.id?{}:{door_count:bt.info(t)?.doors||f.door_count})});}}>{bt.offered(f.type).map(t=><option key={t.type} value={t.type}>{t.type}</option>)}</select></div>
         </div>
         <div className="grid2">
           <div className="field"><label htmlFor="device-door-count">Door Count</label><select id="device-door-count" name="door_count" value={f.door_count} onChange={e=>setF({...f,door_count:parseInt(e.target.value)})}>{[1,2,4].map(n=><option key={n} value={n}>{n}</option>)}</select></div>
-          <div className="field"><label htmlFor="device-status">Status</label><select id="device-status" name="status" value={f.status} onChange={e=>setF({...f,status:e.target.value})}><option value="online">Online</option><option value="offline">Offline</option></select></div>
+          {!bt.supports(f.type,'replace') && <div className="field"><label htmlFor="device-status">Status</label><select id="device-status" name="status" value={f.status} onChange={e=>setF({...f,status:e.target.value})}><option value="online">Online</option><option value="offline">Offline</option></select></div>}
         </div>
         <div style={{fontWeight:700,fontSize:13.5,textTransform:'uppercase',letterSpacing:.5,color:'var(--slate-800)',margin:'16px 0 8px'}}>Wiegand</div>
         <div className="grid2">

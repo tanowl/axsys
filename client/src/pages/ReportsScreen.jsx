@@ -180,8 +180,8 @@ export default function ReportsScreen({ persons, devices, schedules = [] }) {
   }, []);
 
   // Door unlock — shared action in the live feed and door action menu.
-  // seconds defaults to 5 (standard remote open); a longer value is extended/timed open.
-  const handleUnlock = async (doorId, doorName, seconds = 5) => {
+  // seconds defaults to the door's own unlock time; a longer value is extended/timed open.
+  const handleUnlock = async (doorId, doorName, seconds) => {
     setUnlocking(u => ({ ...u, [doorId]: true }));
     try {
       await doorApi.unlock(doorId, seconds);

@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS doors (
   apb_timeout SMALLINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Anti-passback timeout in seconds (DoorN InTimeAPB), 0 = off',
   first_card_open TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'First card opens the door for the group (DoorNFirstCardOpenDoor)',
   multi_card_open TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'Require several cards to open (DoorNMultiCardOpenDoor)',
+  unlock_seconds TINYINT UNSIGNED NULL COMMENT 'How long the door unlocks for, in seconds (DoorN Drivertime, 1-254), NULL = default 5',
   created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
 );
@@ -190,6 +191,42 @@ CREATE TABLE IF NOT EXISTS tokens (
   INDEX idx_number (number),
   INDEX idx_person (person_id),
   UNIQUE KEY uq_tokens_pin (pin)
+);
+
+-- ─────────────────────────────────────────────
+-- Phone credentials (BLE door reader, docs/BLE-READER.md)
+-- ─────────────────────────────────────────────
+-- One-time enrolment codes (only the SHA-256 is kept) and the phone enrolled for
+-- each `mobile` token. `wiegand` is the card number the certificate was signed
+-- for: after the card gets a new number the old phone's row no longer counts as enrolled.
+-- `mobile_numbers` keeps every number a certificate was ever signed for, so none is used
+-- again (lib/mobileNumbers). No foreign key: it must outlive the card and the person.
+CREATE TABLE IF NOT EXISTS mobile_enrol_codes (
+  id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  token_id    INT UNSIGNED NOT NULL,
+  wiegand     INT UNSIGNED NULL,          -- the card number it was made for
+  code_hash   CHAR(64) NOT NULL UNIQUE,
+  expires_at  DATETIME NOT NULL,
+  used_at     DATETIME NULL,
+  created_by  VARCHAR(64) NULL,
+  created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (token_id) REFERENCES tokens(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mobile_credentials (
+  token_id    INT UNSIGNED NOT NULL PRIMARY KEY,
+  public_key  VARBINARY(65) NOT NULL,
+  wiegand     INT UNSIGNED NOT NULL,
+  device_name VARCHAR(64) NULL,
+  not_after   DATETIME NOT NULL,
+  enrolled_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (token_id) REFERENCES tokens(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS mobile_numbers (
+  wiegand     INT UNSIGNED NOT NULL PRIMARY KEY,
+  token_id    INT UNSIGNED NULL,
+  issued_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- ─────────────────────────────────────────────

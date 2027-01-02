@@ -56,3 +56,22 @@ test('token id is the fallback for legacy rows with no pin', () => {
   assert.equal(effectivePin({ tokenId: 999, pin: null }), 999);
   assert.equal(effectivePin({ tokenId: 123, pin: undefined }), 123);
 });
+
+test('a replacement board gets the unlock time and keep-open of each door', async () => {
+  const { provisionDoorOptions } = require('../lib/boardProvision');
+  const client = require('../adapterClient');
+  const sent = [], real = client.zkCall;
+  client.zkCall = async (path, body) => { sent.push([path, body.options]); return { status: 200, body: { ok: true } }; };
+  try {
+    const dev = { device_name: 'Gate', device_ip: '10.0.0.5', device_type: 'C3-400', verify_mode: 'card' };
+    const r = await provisionDoorOptions([
+      { ...dev, name: 'Tennis', door_number: 1, unlock_seconds: 20, keep_open: 0, keep_open_tz: 7 },
+      { ...dev, name: 'Pool', door_number: 2, unlock_seconds: null, keep_open: 1, keep_open_tz: 7 },
+    ]);
+    assert.ok(r.every(x => x.ok));
+  } finally { client.zkCall = real; }
+  assert.deepEqual(sent, [
+    ['/door-options', { Door1Drivertime: 20, Door1VerifyType: 4, Door1InTimeAPB: 0, Door1KeepOpenTimeZone: 0 }],
+    ['/door-options', { Door2Drivertime: 5, Door2VerifyType: 4, Door2InTimeAPB: 0, Door2KeepOpenTimeZone: 7 }],
+  ]);
+});

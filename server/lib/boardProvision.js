@@ -18,14 +18,16 @@ const { forDevice, forDoor, errorOf } = require('./drivers');
 const { isFullTimeSchedule } = require('../routes/settings');
 const { validityWindow } = require('./zkTime');
 const { typesWith, placeholders } = require('./boardTypes');
+const { doorOptions } = require('./doorOptions');
 const DOOR_OPTION_TYPES = typesWith('doorOptions');
 
 // Build the full per-door payload for one board from the doors table, including
 // the AXSYS `authorize_door_id` (site-wide ZK door id) with door_number fallback
-// and the persisted keep-open flag.
+// and the door's settings (unlock time, keep-open, verify mode, ...).
 async function deviceDoors(deviceId) {
   return require('../db').query(`
     SELECT d.id, d.name, d.door_number, d.authorize_door_id, d.keep_open, d.keep_open_tz,
+           d.unlock_seconds, d.verify_mode, d.apb_timeout, d.first_card_open, d.multi_card_open,
            dev.name AS device_name, dev.ip AS device_ip, dev.type AS device_type
     FROM doors d
     JOIN devices dev ON dev.id = d.device_id
@@ -34,19 +36,13 @@ async function deviceDoors(deviceId) {
   `, [deviceId, ...DOOR_OPTION_TYPES]);
 }
 
-// Push every door's option set to the board. Returns a summary. Uses the
-// adapter's `/door-mode` per door (which sends the known-good full option
-// baseline with KeepOpenTimeZone applied) — the same call the UI uses for
-// Normally-Open, so a replace leaves door behaviour identical.
+// Push every door's option set to the board. Returns a summary. The
+// same options as editing the door sends (lib/doorOptions), so a replace leaves
+// door behaviour identical.
 async function provisionDoorOptions(doors) {
   const results = [];
   for (const d of doors) {
-    const res = await forDoor(d).setDoorMode({
-      doorNumber:   d.door_number,
-      open:         !!d.keep_open,
-      // Board KeepOpenTimeZone: 1 = continuous 24/7, schedule id = intraday window
-      tz: d.keep_open ? (d.keep_open_tz || 1) : 0,
-    });
+    const res = await forDoor(d).setDoorOptions({ doorNumber: d.door_number, options: doorOptions(d) });
     results.push({
       door: d.name, doorNumber: d.door_number, keep_open: !!d.keep_open,
       keep_open_tz: d.keep_open_tz || null,

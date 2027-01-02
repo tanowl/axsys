@@ -159,14 +159,25 @@ export const devices = {
   syncLog:   (id)     => get(`/devices/${id}/sync/log`),
 };
 
+// ── Board setup (find a controller, set its address) ──────────
+export const boardSetup = {
+  status:    ()             => get('/board-setup/status'),
+  find:      ()             => post('/board-setup/find', {}),
+  identify:  (ip, password) => post('/board-setup/identify', { ip, password }),
+  address:   (data)         => post('/board-setup/address', data),
+  back:      (ip, mac)      => post('/board-setup/back', { ip, mac }),
+  assign:    (data)         => post('/board-setup/assign', data),
+  connected: (ip)           => post('/board-setup/connected', { ip }),
+};
+
 // ── Doors ─────────────────────────────────────────────────────
 export const doors = {
   list:   ()          => get('/doors'),
   create: (data)      => post('/doors', data),
   update: (id, data)  => put(`/doors/${id}`, data),
   delete: (id)        => del(`/doors/${id}`),
-  // Remote open a door relay (seconds, default 5).
-  unlock: (id, seconds = 5) => post(`/doors/${id}/unlock`, { seconds }),
+  // Remote open a door relay for `seconds`, or the door's own unlock time when omitted.
+  unlock: (id, seconds) => post(`/doors/${id}/unlock`, { seconds }),
   // Set a door's keep-open state on the board.
   //   open=false → secure; open=true, tz omitted/1 → continuous (24/7);
   //   open=true, tz=scheduleId → intraday window (reverts outside it).
@@ -264,4 +275,15 @@ export const settings = {
 };
 
 // ── Health ────────────────────────────────────────────────────
+// ── Phone credentials (BLE door reader, docs/BLE-READER.md) ───
+export const mobile = {
+  config:     ()               => get('/mobile/config'),
+  nextNumber: ()               => get('/mobile/next-number'),
+  token:      (tid)            => get(`/mobile/tokens/${tid}`),
+  // base_url: where this app is open, so the QR code points at the same address
+  enrolCode:  (tid, base_url)  => post(`/mobile/tokens/${tid}/enrol-code`, { base_url }),
+  // a different phone: new card number (the old phone stops working) and a code for the new one
+  move:       (tid, base_url)  => post(`/mobile/tokens/${tid}/move`, { base_url }),
+};
+
 export const health = () => get('/health');

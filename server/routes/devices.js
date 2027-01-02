@@ -112,9 +112,9 @@ async function pushBoardOptions(deviceId) {
   }
 }
 
-// GET /api/devices/alerts — controllers that have been offline longer than OFFLINE_ALERT_MINUTES.
+// GET /api/devices/alerts — controllers that are offline now (title bar). Emails wait for OFFLINE_ALERT_MINUTES.
 router.get('/alerts', requireAuth, async (req, res) => {
-  res.json(await require('../lib/offlineAlert').longOffline());
+  res.json(await require('../lib/offlineAlert').offlineNow());
 });
 
 // GET /api/devices/types — the controller models AXSYS knows and what each can do (lib/boardTypes).
@@ -222,7 +222,7 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
   // Board password semantics: blank = keep the stored value (so the UI can
   // leave the field empty), clear_password = remove the override (inherit
   // the site-wide ZK_PASSWORD default).
-  const rows = await query('SELECT password, serial_number, type FROM devices WHERE id=?', [req.params.id]);
+  const rows = await query('SELECT password, serial_number, type, status FROM devices WHERE id=?', [req.params.id]);
   if (!rows.length) return res.status(404).json({ error: 'Device not found' });
   const checked = checkType(type, rows[0].type);
   if (checked.error) return res.status(400).json({ error: checked.error });
@@ -230,11 +230,14 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
   const serial = req.body.serial_number === undefined ? rows[0].serial_number : cleanSerial(req.body.serial_number);
   const keepExisting = (password == null || password === '') && !clear_password;
   const newPassword = keepExisting ? rows[0].password : (clear_password ? null : encryptSecret(password));
+  // A board's status comes from its driver (System Online / Offline events): a form that was opened
+  // while it was different must not put the old one back.
+  const newStatus = boardTypes.isZk(checked.type) ? rows[0].status : (status || rows[0].status || 'offline');
   await execute(
     `UPDATE devices SET name=?, ip=?, type=?, door_count=?, status=?, serial_number=?, password=?,
      anti_passback=?, interlock=?, wiegand_format_id=?, wiegand_params=?,
      updated_at=CURRENT_TIMESTAMP WHERE id=?`,
-    [name, ip, checked.type, door_count, status || 'offline', serial, newPassword,
+    [name, ip, checked.type, door_count, newStatus, serial, newPassword,
      anti_passback ? 1 : 0, interlock ? 1 : 0, formatId,
      Object.keys(params).length ? JSON.stringify(params) : null, req.params.id]
   );

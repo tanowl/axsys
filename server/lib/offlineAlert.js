@@ -1,7 +1,7 @@
 'use strict';
 // Offline alert for every controller (ZKTeco boards and MQTT devices alike).
-// A device that has been offline longer than OFFLINE_ALERT_MINUTES (default 10) is "down": the app shows it in the title bar,
-// and, when ALERT_EMAIL is set and SMTP is configured, one email goes out for the outage and one when it comes back.
+// A device that has been offline longer than OFFLINE_ALERT_MINUTES (default 10) is "down":
+// when ALERT_EMAIL is set and SMTP is configured, one email goes out for the outage and one when it comes back.
 const { query, execute } = require('../db');
 
 const minutes = () => Math.max(1, Number(process.env.OFFLINE_ALERT_MINUTES) || 10);
@@ -13,6 +13,14 @@ async function longOffline() {
     `SELECT id, name, ip, TIMESTAMPDIFF(MINUTE, status_since, UTC_TIMESTAMP()) AS minutes
        FROM devices WHERE status = 'offline' AND status_since <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? MINUTE)
       ORDER BY status_since`, [minutes()]);
+}
+
+// Every device that is offline now, for the title bar: the same boards the Devices list shows as
+// offline (a board's status already ignores drops shorter than a minute).
+async function offlineNow() {
+  return query(
+    `SELECT id, name, ip, GREATEST(0, TIMESTAMPDIFF(MINUTE, COALESCE(status_since, UTC_TIMESTAMP()), UTC_TIMESTAMP())) AS minutes
+       FROM devices WHERE status = 'offline' ORDER BY status_since`);
 }
 
 async function tick() {
@@ -48,4 +56,4 @@ function start() {
   console.log(`[Alert] offline alert after ${minutes()} min${process.env.ALERT_EMAIL ? ', email to ' + process.env.ALERT_EMAIL : ' (screen only; set ALERT_EMAIL for email)'}`);
 }
 
-module.exports = { longOffline, start };
+module.exports = { longOffline, offlineNow, start };

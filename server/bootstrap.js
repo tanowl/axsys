@@ -92,6 +92,33 @@ async function applyMigrations() {
     uid VARCHAR(32) NOT NULL PRIMARY KEY,
     groups_json TEXT, rules_json TEXT,
     saved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`);
+  // Phone credentials for the BLE door reader (routes/mobile.js).
+  await pool.query(`CREATE TABLE IF NOT EXISTS mobile_enrol_codes (
+    id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    token_id    INT UNSIGNED NOT NULL,
+    code_hash   CHAR(64) NOT NULL UNIQUE,
+    expires_at  DATETIME NOT NULL,
+    used_at     DATETIME NULL,
+    created_by  VARCHAR(64) NULL,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (token_id) REFERENCES tokens(id) ON DELETE CASCADE
+  )`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS mobile_credentials (
+    token_id    INT UNSIGNED NOT NULL PRIMARY KEY,
+    public_key  VARBINARY(65) NOT NULL,
+    wiegand     INT UNSIGNED NOT NULL,
+    device_name VARCHAR(64) NULL,
+    not_after   DATETIME NOT NULL,
+    enrolled_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (token_id) REFERENCES tokens(id) ON DELETE CASCADE
+  )`);
+  await pool.query('ALTER TABLE mobile_enrol_codes ADD COLUMN IF NOT EXISTS wiegand INT UNSIGNED NULL AFTER token_id');
+  await pool.query(`CREATE TABLE IF NOT EXISTS mobile_numbers (
+    wiegand     INT UNSIGNED NOT NULL PRIMARY KEY,
+    token_id    INT UNSIGNED NULL,
+    issued_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`);
+  await pool.query('INSERT IGNORE INTO mobile_numbers (wiegand, token_id, issued_at) SELECT wiegand, token_id, enrolled_at FROM mobile_credentials');
   const rows = await pool.query(
     `SELECT column_name FROM information_schema.columns
      WHERE table_schema = DATABASE() AND table_name = 'sys_users'`
@@ -281,6 +308,7 @@ async function applyMigrations() {
     ['apb_timeout', 'SMALLINT UNSIGNED NOT NULL DEFAULT 0'],
     ['first_card_open', 'TINYINT(1) NOT NULL DEFAULT 0'],
     ['multi_card_open', 'TINYINT(1) NOT NULL DEFAULT 0'],
+    ['unlock_seconds', 'TINYINT UNSIGNED NULL'],
   ]) {
     if (!doorCols.has(col)) {
       await pool.query(`ALTER TABLE doors ADD COLUMN ${col} ${ddl}`);

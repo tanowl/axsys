@@ -22,22 +22,21 @@ test('zkteco: writes are POSTs carrying the board target', async () => {
   const { calls, call } = recorder();
   const b = zktecoDriver(dev, call);
   await b.unlock({ doorNumber: 2, seconds: 9 });
-  await b.setDoorMode({ doorNumber: 1, open: true, tz: 3 });
   await b.setDoorOptions({ doorNumber: 4, options: { Door4VerifyType: 4 } });
   await b.setBoardOptions({ AntiPassback: 1 });
   await b.writeCard({ pin: 401, card: '123' });
   await b.deleteCard('401');
   await b.writeTimezone({ timezoneId: 5, days: { Mon: {} } });
   assert.deepEqual(calls.map(c => [c.method, c.path]), [
-    ['POST', '/unlock'], ['POST', '/door-mode'], ['POST', '/door-options'], ['POST', '/board-options'],
+    ['POST', '/unlock'], ['POST', '/door-options'], ['POST', '/board-options'],
     ['POST', '/user'], ['POST', '/user/delete'], ['POST', '/timezone'],
   ]);
   for (const c of calls) assert.equal(c.body.controllerSn, 'Gate');
   assert.deepEqual(calls[0].body, { ...target, doorNumber: 2, seconds: 9 });
   assert.equal(calls[0].timeoutMs, UNLOCK_TIMEOUT_MS, 'an open outlasts the adapter\'s hold while a board reconnects');
-  assert.deepEqual(calls[1].body, { ...target, doorNumber: 1, open: true, tz: 3 });
-  assert.deepEqual(calls[3].body, { ...target, options: { AntiPassback: 1 } });
-  assert.deepEqual(calls[5].body, { ...target, pin: 401 }, 'pin sent as a number');
+  assert.deepEqual(calls[1].body, { ...target, doorNumber: 4, options: { Door4VerifyType: 4 } });
+  assert.deepEqual(calls[2].body, { ...target, options: { AntiPassback: 1 } });
+  assert.deepEqual(calls[4].body, { ...target, pin: 401 }, 'pin sent as a number');
 });
 
 test('zkteco: reads are GETs with the target in the query string', async () => {

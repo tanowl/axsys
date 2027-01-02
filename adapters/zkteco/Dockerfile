@@ -4,6 +4,10 @@ ARG NODE_IMAGE=node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa53
 FROM ${NODE_IMAGE}
 WORKDIR /app
 
+# iproute2: the board setup helper (boardSetup.js) needs addresses that expire by themselves.
+# /data: addresses set from the Board setup page (addressBook.js), a volume in docker-compose.yml.
+RUN apk add --no-cache iproute2 && mkdir -p /data && chown node:node /data
+
 COPY package*.json ./
 RUN npm ci --omit=dev
 

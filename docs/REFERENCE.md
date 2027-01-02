@@ -30,6 +30,7 @@ Settings, internals, the HTTP APIs and how to develop and test AXSYS. For instal
 | `axsys-api` | Web UI, REST API and WebSocket | `127.0.0.1:8085` on the host |
 | `axsys-db` | MariaDB | `127.0.0.1:3307` on the host (for DB tools only) |
 | `axsys-zkteco` | ZKTeco C3 driver | internal only (`3002` on the compose network) |
+| `axsys-board-setup` | Optional helper for System → Board setup ([BOARD-SETUP.md](BOARD-SETUP.md)) | none |
 | `axsys-backup` | Nightly database dump (from `docker-compose.backup.yml`) | none |
 
 Base images are pinned by digest and dependencies are installed with `npm ci`, so every
@@ -105,7 +106,7 @@ committed or copied between machines.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `COMPOSE_FILE` | | `docker-compose.yml:docker-compose.backup.yml` adds the nightly backup container |
+| `COMPOSE_FILE` | | `docker-compose.yml:docker-compose.backup.yml` adds the nightly backup container; `:docker-compose.boardsetup.yml` adds [Board setup](BOARD-SETUP.md) |
 | `BACKUP_DIR` | `./backups` | Where dumps are written |
 | `BACKUP_TIME`, `BACKUP_TZ` | `02:30`, `Australia/Sydney` | |
 | `BACKUP_KEEP_DAILY`, `BACKUP_KEEP_MONTHLY` | `7`, `12` | |
@@ -206,8 +207,9 @@ All endpoints are under `/api` and take a `Bearer` token from `/api/auth/login`.
 | GET | /api/devices/:id/check | Admin | Compare a board with AXSYS (read-only) |
 | POST | /api/devices/:id/clear | Admin | Clear a board's cards (not its event log) |
 | POST | /api/devices/:id/replace | Admin | Re-provision a replacement board from the database |
-| GET/POST/PUT/DELETE | /api/doors | Bearer | Doors |
+| GET/POST/PUT/DELETE | /api/doors | Bearer | Doors. `unlock_seconds` (1-254, null = 5) is how long a door unlocks for; a save answers `board: {ok, error}`, whether the controller took the settings |
 | POST | /api/doors/:id/unlock | Bearer | Remote door open |
+| POST | /api/board-setup/... | Admin | Find a board, change its address, make it a device ([BOARD-SETUP.md](BOARD-SETUP.md)) |
 | GET/POST/PUT/DELETE | /api/readers | Bearer | Readers |
 | GET/POST/DELETE | /api/departments | Bearer | Departments |
 | GET | /api/events | Bearer | Event history (server-side search and paging) |

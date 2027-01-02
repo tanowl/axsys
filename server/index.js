@@ -178,6 +178,8 @@ app.use('/api/enrol',       enrolRouter);
 app.use('/api/users',       sysUserRouter);
 app.use('/api/settings',    settingsRouter);
 app.use('/api/backup',      require('./routes/backup'));
+app.use('/api/board-setup', require('./routes/boardSetup'));
+app.use('/api/mobile',      require('./routes/mobile'));
 
 // ── Health check ───────────────────────────────────────────────
 app.get('/api/health', async (req, res) => {

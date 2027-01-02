@@ -1,0 +1,35 @@
+# System → Board setup: find a C3 board on this network and set its address, including a
+# factory-fresh one (192.168.1.201). Optional: list this file in COMPOSE_FILE in .env.
+#
+# The helper needs this server's own network (to see boards on another address range and to take a
+# temporary address there for a few seconds), so it is kept apart: it holds only those two
+# network rights, has no open port, and talks to the API through a private socket.
+services:
+  board-setup:
+    image: axsys-zkteco-adapter
+    build: ./adapters/zkteco
+    container_name: axsys-board-setup
+    restart: unless-stopped
+    command: ["node", "boardSetup.js"]
+    user: "0"
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    environment:
+      ZK_PASSWORD: ${ZK_PASSWORD:-}
+      # Network card the boards are on; empty = the one with the default route
+      BOARD_SETUP_IFACE: ${BOARD_SETUP_IFACE:-}
+    volumes:
+      - boardsetup:/run/axsys-setup
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+  api:
+    volumes:
+      - boardsetup:/run/axsys-setup
+
+volumes:
+  boardsetup:

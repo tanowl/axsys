@@ -9,6 +9,9 @@ const { statusReporter } = require('./statusReporter');
 const { recycleConfig, busyReason, recycleSession } = require('./sessionRecycle');
 const { reconnectPolicy } = require('./reconnectPolicy');
 const { clockConfig, scheduleDailyClockSet } = require('./clockSchedule');
+const addressBook = require('./addressBook');
+const { isPrivate } = require('./boardAddress');
+const ADDRESS_FILE = process.env.ZK_ADDRESS_FILE || '/data/board-addresses.json';
 const CLOCK = clockConfig();
 const RECONNECT = reconnectPolicy();
 
@@ -626,6 +629,7 @@ function startController(cfg) {
   };
   watch();
 
+  controller.forgetStatus = () => status.forget();
   controller.stopAdapter = () => {
     stopped = true;
     clearRecycle();
@@ -707,6 +711,29 @@ async function reconcileControllers() {
   } finally { reconciling = false; }
 }
 
+// The Board setup page has recorded board `serial` at `ip`. Normally that is a change in the devices
+// table, so follow it now instead of within the minute. In env-only mode the table is ignored: only
+// a board already in CONTROLLERS, matched by serial, is moved (addressBook.js).
+async function moveBoard(serial, ip) {
+  const forget = () => { for (const c of controllers.values()) if (c.ip === ip && c.forgetStatus) c.forgetStatus(); };
+  if (!BOARDS_ENV_ONLY) { await reconcileControllers(); forget(); return { followed: true }; }
+  const env = parseControllers(process.env.CONTROLLERS);
+  if (!isPrivate(ip) || !addressBook.setAddress(ADDRESS_FILE, env, serial, ip)) {
+    return { followed: false, reason: `this machine only connects to the boards listed in CONTROLLERS, and ${serial || 'this board'} is not one of them` };
+  }
+  const entry = env.find(c => c.serial === serial);
+  const cur = runningCfg.get(entry.name);
+  const cfg = { ...(cur ? cur.cfg : { ...entry, password: ZK_PASSWORD }), ip };
+  if (!cur || cur.cfg.ip !== ip) {
+    console.log(`[C3] ${entry.name} (serial ${serial}) moved to ${ip} on the Board setup page - reconnecting`);
+    const c = controllers.get(entry.name); if (c && c.stopAdapter) c.stopAdapter();
+    controllers.delete(entry.name);
+    startController(cfg); runningCfg.set(entry.name, { cfg, source: 'env' });
+  }
+  forget();
+  return { followed: true };
+}
+
 function findController(sn) {
   if (!sn) return null;
   return [...controllers.values()].find(c => c.name === sn || c.ip === sn || c.serial === sn) || null;
@@ -739,7 +766,7 @@ setInterval(() => pollBoards(true), A_POLL_MS);
 const ADAPTER_READ_ONLY = process.env.ADAPTER_READ_ONLY !== 'false';
 
 const adapterServer = createControlServer({
-  routes: c3Routes({ syncHistory, boards: () => [...controllers.values()] }),
+  routes: c3Routes({ syncHistory, boards: () => [...controllers.values()], moveBoard }),
   boards: () => controllers.values(),
   findBoard: p => findController(p.controllerSn) || findController(p.controllerIp),
   isReadOnly: () => ADAPTER_READ_ONLY,
@@ -762,7 +789,8 @@ async function main() {
   // that, are resolved from the AXSYS devices table (serial_number column).
   // Board passwords are resolved the same way: devices.password wins, else the
   // site-wide ZK_PASSWORD, else none.
-  controllerConfigs = await resolveControllerSerials(parseControllers(process.env.CONTROLLERS));
+  const env = parseControllers(process.env.CONTROLLERS);
+  controllerConfigs = await resolveControllerSerials(BOARDS_ENV_ONLY ? addressBook.applyAddresses(env, addressBook.load(ADDRESS_FILE)) : env);
 
   console.log('\n  AXSYS ZKTeco C3-400 Adapter');
   console.log(`  Controllers: ${controllerConfigs.map(c => `${c.name} (${c.ip}:${c.port}) serial=${c.serial || '?'} pwd=${c.password ? 'set' : 'none'}`).join(', ') || 'NONE — set CONTROLLERS in .env'}`);
@@ -820,7 +848,7 @@ if (!process.env.ZK_ADAPTER_TEST) {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-if (process.env.ZK_ADAPTER_TEST) module.exports = { importHistory, syncHistory, toApiEvent, adapterServer, planControllers, BOARDS_ENV_ONLY, controllers, startController };
+if (process.env.ZK_ADAPTER_TEST) module.exports = { importHistory, syncHistory, toApiEvent, adapterServer, planControllers, BOARDS_ENV_ONLY, controllers, runningCfg, startController, moveBoard };
 
 if (!process.env.ZK_ADAPTER_TEST) main().catch(err => {   // tests import the module without starting the adapter
   console.error('[C3] Fatal:', err);

@@ -106,6 +106,15 @@ services:
       # Email this address when a board stays offline (needs SMTP_*). Empty = screen only.
       ALERT_EMAIL: ${ALERT_EMAIL:-}
       OFFLINE_ALERT_MINUTES: ${OFFLINE_ALERT_MINUTES:-10}
+      # Phone credentials for the BLE door reader (docs/BLE-READER.md). Off while MOBILE_ISSUER_KEY is empty.
+      MOBILE_ISSUER_KEY: ${MOBILE_ISSUER_KEY:-}
+      MOBILE_SITE_ID: ${MOBILE_SITE_ID:-1}
+      MOBILE_FACILITY: ${MOBILE_FACILITY:-250}
+      MOBILE_CERT_DAYS: ${MOBILE_CERT_DAYS:-365}
+      MOBILE_ENROL_MINUTES: ${MOBILE_ENROL_MINUTES:-2880}
+      MOBILE_SITE_LAT: ${MOBILE_SITE_LAT:-}
+      MOBILE_SITE_LNG: ${MOBILE_SITE_LNG:-}
+      MOBILE_SITE_RADIUS: ${MOBILE_SITE_RADIUS:-300}
     ports:
       # Bind loopback only: (example.com/axsys)
       # and on the dev box itself, never on the host's public interfaces.
@@ -185,6 +194,9 @@ services:
       ZK_RECYCLE_AFTER_MS: ${ZK_RECYCLE_AFTER_MS:-3000000}
       # true = never write to the boards (cards, doors, schedules); door open and monitoring still work
       ADAPTER_READ_ONLY: ${ADAPTER_READ_ONLY:-false}
+    volumes:
+      # Addresses set on the Board setup page (only used with ADAPTER_BOARDS=env-only)
+      - zkdata:/data
     depends_on:
       api:
         condition: service_healthy
@@ -198,3 +210,4 @@ services:
 
 volumes:
   dbdata:
+  zkdata:
